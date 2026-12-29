@@ -1,0 +1,70 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {once} from 'node:events';
+import {WebSocket} from 'ws';
+import {createApp} from '../server/index.js';
+import {id,address,activateCode} from '../server/identity.js';
+import {meetInvite,remoteInvite,askMaia} from '../server/integrations.js';
+test('MVP: activation, devices, messaging, tenant isolation, attachments, revocation',async t=>{
+ const dir=mkdtempSync(join(tmpdir(),'maia-work-'));const origin='http://127.0.0.1:3085';
+ const {server,db}=createApp({DB_PATH:join(dir,'db.sqlite'),FILES_PATH:join(dir,'files'),PUBLIC_ORIGIN:origin,DEV_HTTP:'1',MEET_URL:'https://meet.example/',REMOTE_URL:'https://remote.example/'});
+ server.listen(0,'127.0.0.1');await once(server,'listening');const base='http://127.0.0.1:'+server.address().port;
+ const seed=(org,name,role)=>{const uid=id();db.prepare('INSERT INTO users(id,org_id,address,name,email,role) VALUES(?,?,?,?,?,?)').run(uid,org,address(db),name,name+'@example.test',role);return {uid,code:activateCode(db,uid)}};
+ const o=id(),o2=id();db.prepare('INSERT INTO organizations VALUES(?,?)').run(o,'EcoSystem');db.prepare('INSERT INTO organizations VALUES(?,?)').run(o2,'Other');
+ const a=seed(o,'Admin','admin'),b=seed(o,'Bob','member'),c=seed(o2,'Carol','admin'),d=seed(o,'Dave','member');
+ async function req(path,method='GET',body,session,extra={}){const headers={origin,...extra};if(session)headers.cookie=session;if(body!==undefined){if(Buffer.isBuffer(body))headers['content-type']='application/octet-stream';else{headers['content-type']='application/json';body=JSON.stringify(body)}}const res=await fetch(base+path,{method,headers,body});const type=res.headers.get('content-type')||'';return {status:res.status,cookie:res.headers.get('set-cookie')?.split(';')[0],data:type.includes('json')?await res.json():Buffer.from(await res.arrayBuffer())}}
+ const sockets=[];t.after(async()=>{for(const s of sockets)s.terminate();server.closeAllConnections();await new Promise(r=>server.close(r));rmSync(dir,{recursive:true,force:true})});
+ const login=async code=>{const r=await req('/api/activate','POST',{code,label:'test'});assert.equal(r.status,200);return r.cookie};
+ const A=await login(a.code),B=await login(b.code),C=await login(c.code),D=await login(d.code);
+ assert.equal((await req('/api/activate','POST',{code:a.code})).status,401);
+ assert.equal((await req('/api/me')).status,401);
+ assert.equal((await req('/api/me','GET',undefined,A)).data.name,'Admin');
+ assert.equal((await req('/api/contacts','GET',undefined,A)).data.length,3);
+ assert.equal((await req('/api/admin/users','GET',undefined,B)).status,403);
+ assert.equal((await req('/api/conversations','POST',{type:'direct',members:[c.uid]},A)).status,404);
+ assert.equal((await req('/api/conversations','POST',{type:'direct',members:[b.uid]},A,{origin:'https://evil.test'})).status,403);
+ const created=await req('/api/conversations','POST',{type:'direct',members:[b.uid]},A);assert.equal(created.status,201);const cid=created.data.id,p='/api/conversations/'+cid;
+ const duplicate=await req('/api/conversations','POST',{type:'direct',members:[a.uid]},B);assert.equal(duplicate.data.id,cid);
+ const ws=new WebSocket(base.replace('http','ws')+'/ws',{origin,headers:{cookie:B}});sockets.push(ws);await once(ws,'open');
+ const event=new Promise(resolve=>ws.on('message',data=>{const x=JSON.parse(data);if(x.type==='changed'&&x.conversation===cid)resolve(x)}));
+ const msg=await req(p+'/messages','POST',{body:'hello <script>',client_id:'one'},A);assert.equal(msg.status,201);await event;
+ assert.equal((await req(p+'/messages','POST',{body:'hello',client_id:'one'},A)).data.id,msg.data.id);
+ assert.equal((await req(p+'/messages','GET',undefined,B)).data.length,1);
+ assert.equal((await req(p+'/messages','GET',undefined,C)).status,404);
+ assert.equal((await req(p+'/messages','GET',undefined,D)).status,404);
+ assert.equal((await req('/api/conversations','GET',undefined,B)).data[0].unread,1);
+ assert.equal((await req(p+'/read','POST',{seq:msg.data.seq},B)).status,200);
+ assert.equal((await req('/api/conversations','GET',undefined,B)).data[0].unread,0);
+ const f=await req(p+'/upload?name=report.txt&client_id=file','POST',Buffer.from('report'),B);assert.equal(f.status,201);
+ const rows=(await req(p+'/messages','GET',undefined,A)).data;const aid=rows[1].attachment_id;
+ assert.equal((await req('/api/attachments/'+aid,'GET',undefined,A)).data.toString(),'report');
+ assert.equal((await req('/api/attachments/'+aid,'GET',undefined,C)).status,404);
+ assert.equal((await req(p+'/upload?name=bad.html&client_id=bad','POST',Buffer.from('<html>'),B)).status,415);
+ assert.equal((await req(p+'/upload?name=fake.pdf&client_id=fake','POST',Buffer.from('<html>'),B)).status,415);
+ assert.equal((await req('/api/attachments/'+aid,'GET',undefined,D)).status,404);
+ const group=await req('/api/conversations','POST',{type:'group',title:'Production',members:[b.uid,d.uid]},A);assert.equal(group.status,201);
+ const invitation=await req(p+'/meet','POST',{},B);assert.equal(new URL(invitation.data.url).hostname,'meet.example');
+ const code=await req('/api/admin/activate','POST',{id:b.uid},A);const B2=await login(code.data.code);
+ const devices=(await req('/api/devices','GET',undefined,B)).data;assert.equal(devices.length,2);
+ const other=devices.find(x=>!x.current);await req('/api/devices/revoke','POST',{id:other.id},B);assert.equal((await req('/api/me','GET',undefined,B2)).status,401);
+ await req('/api/admin/disable','POST',{id:b.uid},A);assert.equal((await req('/api/me','GET',undefined,B)).status,401);
+ assert.equal((await req('/api/integrations/rag','POST',{},A)).status,503);
+ assert.equal((await req('/api/integrations/chat','POST',{prompt:'hi'},A)).status,503);
+ assert.equal((await req('/api/health')).status,200);assert.equal((await req('/')).status,200);
+ assert.equal(db.prepare('PRAGMA journal_mode').get().journal_mode,'wal');
+});
+test('integration links and Chat API payload',async()=>{
+ assert.match(meetInvite({MEET_URL:'https://meet.example/'}),/room=[a-f0-9]{36}/);
+ assert.equal(new URL(remoteInvite({REMOTE_URL:'https://remote.example/'},'123456789')).searchParams.get('connect'),'123456789');
+ assert.throws(()=>remoteInvite({REMOTE_URL:'https://remote.example/'},'bad'));
+ const old=globalThis.fetch;globalThis.fetch=async(url,options)=>{assert.equal(url.pathname,'/v1/chat/completions');const p=JSON.parse(options.body);assert.equal(p.rag_enabled,false);assert.equal(p.messages.length,1);assert.equal(options.headers.Authorization,'Bearer test');return new Response(JSON.stringify({choices:[{message:{content:'OK'}}]}),{status:200})};try{assert.equal(await askMaia({CHAT_URL:'http://localhost:3000',CHAT_MODEL:'test',CHAT_TOKEN:'test'},'hello'),'OK')}finally{globalThis.fetch=old}
+});
+test('SQLite persistence across DB reopen',async()=>{
+ const {openDb}=await import('../server/db.js');
+ const dir=mkdtempSync(join(tmpdir(),'maia-work-reopen-')), path=join(dir,'db.sqlite');
+ let db=openDb(path);
+ try{db.prepare('INSERT INTO organizations VALUES(?,?)').run('test','Pilot');db.close();db=openDb(path);assert.equal(db.prepare('SELECT name FROM organizations WHERE id=?').get('test').name,'Pilot');assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check,'ok')}finally{db.close();rmSync(dir,{recursive:true,force:true})}
+});

@@ -1,0 +1,6 @@
+Maia Work — initial implementation for the Maia Platform.
+Includes adaptations of Apache-2.0 upstream Maia projects:
+- Maia Connect (souzamonteiro/maia-connect), b2bb8ea41e7a9375ce68a6fcd7c54b772621c08c: SQLite initialization/transaction; MIME inspection ported from TypeScript.
+- Maia Remote (souzamonteiro/maia-remote), 8ef80aeabbb59ee1541a7d0547fba4d7b4791187: numeric address allocation adapted.
+Other interfaces are independent implementations from audited public contracts. No upstream bundles or proprietary UI copied.
+See docs/UPSTREAM-AUDIT.md. Review copyright and licensing ownership before public release.

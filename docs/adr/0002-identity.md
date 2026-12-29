@@ -1,0 +1,2 @@
+# ADR 0002 — Public address, private revocable credential
+Accepted. User ID and 9-digit address distinct from device and its secret. One-time random activation, per-device credential in strict HttpOnly cookie, hashed server-side. Alternative Ed25519 browser proof deferred due enrollment/recovery complexity; Remote desktop keys not copied. Trade-off: bearer credentials and shared-computer lock remain concerns. Never use numeric ID as password.

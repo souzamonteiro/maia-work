@@ -1,0 +1,46 @@
+asyncapi: 2.6.0
+info:
+  title: Maia Work event hints
+  version: 0.1.0
+servers:
+  production:
+    url: work.example.org
+    protocol: wss
+channels:
+  /ws:
+    description: Authenticated browser cookie and matching Origin required. Server-to-client only. REST remains canonical.
+    subscribe:
+      message:
+        oneOf:
+          - $ref: '#/components/messages/Ready'
+          - $ref: '#/components/messages/Changed'
+          - $ref: '#/components/messages/Read'
+          - $ref: '#/components/messages/Presence'
+components:
+  messages:
+    Ready:
+      payload:
+        type: object
+        required: [type]
+        properties:
+          type: {const: ready}
+    Changed:
+      payload:
+        type: object
+        required: [type, conversation]
+        properties:
+          type: {const: changed}
+          conversation: {type: string, format: uuid}
+    Read:
+      payload:
+        type: object
+        required: [type, conversation]
+        properties:
+          type: {const: read}
+          conversation: {type: string, format: uuid}
+    Presence:
+      payload:
+        type: object
+        required: [type]
+        properties:
+          type: {const: presence}

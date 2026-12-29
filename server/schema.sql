@@ -1,0 +1,12 @@
+CREATE TABLE IF NOT EXISTS organizations(id TEXT PRIMARY KEY,name TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY,org_id TEXT NOT NULL REFERENCES organizations(id),address TEXT UNIQUE NOT NULL,name TEXT NOT NULL,email TEXT NOT NULL,phone TEXT NOT NULL DEFAULT '',department TEXT NOT NULL DEFAULT '',role TEXT CHECK(role IN ('admin','member')) NOT NULL,active INTEGER NOT NULL DEFAULT 1,UNIQUE(org_id,email));
+CREATE TABLE IF NOT EXISTS activations(hash TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),expires INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS devices(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id),label TEXT NOT NULL,hash TEXT UNIQUE NOT NULL,created INTEGER NOT NULL,expires INTEGER NOT NULL,revoked INTEGER);
+CREATE TABLE IF NOT EXISTS conversations(id TEXT PRIMARY KEY,org_id TEXT NOT NULL REFERENCES organizations(id),type TEXT NOT NULL CHECK(type IN ('direct','group')),title TEXT NOT NULL, direct_key TEXT UNIQUE);
+CREATE TABLE IF NOT EXISTS members(conversation_id TEXT REFERENCES conversations(id),user_id TEXT REFERENCES users(id),last_read INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(conversation_id,user_id));
+CREATE TABLE IF NOT EXISTS messages(seq INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT UNIQUE NOT NULL,conversation_id TEXT NOT NULL REFERENCES conversations(id),sender_id TEXT NOT NULL REFERENCES users(id),client_id TEXT NOT NULL,body TEXT NOT NULL,created INTEGER NOT NULL,UNIQUE(sender_id,client_id));
+CREATE INDEX IF NOT EXISTS messages_conversation_seq ON messages(conversation_id,seq);
+CREATE INDEX IF NOT EXISTS members_user ON members(user_id);
+CREATE TABLE IF NOT EXISTS attachments(id TEXT PRIMARY KEY,message_id TEXT UNIQUE NOT NULL REFERENCES messages(id),name TEXT NOT NULL,size INTEGER NOT NULL,mime TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY,org_id TEXT NOT NULL,actor_id TEXT NOT NULL,event TEXT NOT NULL,target TEXT NOT NULL,created INTEGER NOT NULL);
+PRAGMA user_version=1;
