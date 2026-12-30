@@ -1,93 +1,2058 @@
-import {createServer} from 'node:http';
-import {readFileSync,mkdirSync,writeFileSync,unlinkSync,statSync,createReadStream} from 'node:fs';
-import {resolve,join} from 'node:path';
-import {fileURLToPath,pathToFileURL} from 'node:url';
-import {WebSocketServer,WebSocket} from 'ws';
-import {openDb,transaction} from './db.js';
-import {id,token,hash,address,activateCode} from './identity.js';
-import {inspectMagicBytes} from './media.js';
-import {meetInvite,remoteInvite,askMaia} from './integrations.js';
-const root=fileURLToPath(new URL('../client/',import.meta.url));
-const fail=(status,message)=>{throw Object.assign(Error(message),{status})};
-const str=(s,max=200)=>typeof s==='string'&&s.trim().length&&s.length<=max?s.trim():fail(400,'Campo inválido');
-const raw=async(req,max)=>{let n=0,b=[];for await(const c of req){n+=c.length;if(n>max)fail(413,'Conteúdo muito grande');b.push(c)}return Buffer.concat(b)};
-const json=async req=>{if(!/^application\/json(?:;|$)/i.test(req.headers['content-type']||''))fail(415,'JSON obrigatório');try{return JSON.parse((await raw(req,65536)).toString())}catch(e){if(e.status)throw e;fail(400,'JSON inválido')}};
-const cookie=req=>String(req.headers.cookie||'').match(/(?:^|;\s*)maia_session=([A-Za-z0-9_-]{43})(?:;|$)/)?.[1];
-export function createApp(env=process.env){
- const db=openDb(env.DB_PATH||'data/work.sqlite'), files=resolve(env.FILES_PATH||'data/files');mkdirSync(files,{recursive:true,mode:0o700});
- const origin=new URL(env.PUBLIC_ORIGIN||'http://127.0.0.1:3085').origin;
- if(!origin.startsWith('https://')&&!(env.DEV_HTTP==='1'&&['127.0.0.1','localhost'].includes(new URL(origin).hostname)))throw Error('HTTPS required (DEV_HTTP=1 for loopback only)');
- const secure=origin.startsWith('https://')?'; Secure':'';
- const peers=new Map(), limits=new Map(), aiBusy=new Set();
- const get=(q,...a)=>db.prepare(q).get(...a), all=(q,...a)=>db.prepare(q).all(...a), run=(q,...a)=>db.prepare(q).run(...a);
- const auth=req=>{const t=cookie(req);return t&&get('SELECT u.*,d.id AS device_id FROM devices d JOIN users u ON u.id=d.user_id WHERE d.hash=? AND d.revoked IS NULL AND d.expires>? AND u.active=1',hash(t),Date.now())};
- const must=req=>auth(req)||fail(401,'Ative o dispositivo');
- const admin=u=>{if(u.role!=='admin')fail(403,'Administrador necessário')};
- const member=(u,c)=>get('SELECT c.* FROM conversations c JOIN members m ON m.conversation_id=c.id WHERE c.id=? AND c.org_id=? AND m.user_id=?',c,u.org_id,u.id)||fail(404,'Conversa não encontrada');
- const audit=(u,event,target)=>run('INSERT INTO audit(org_id,actor_id,event,target,created) VALUES(?,?,?,?,?)',u.org_id,u.id,event,target,Date.now());
- const members=c=>all('SELECT user_id FROM members WHERE conversation_id=?',c).map(x=>x.user_id);
- const broadcast=(uids,event)=>{for(const [ws,p] of peers){if(uids.includes(p.user.id)&&auth(p.req)&&ws.readyState===WebSocket.OPEN){if(ws.bufferedAmount>1024*1024)ws.terminate();else ws.send(JSON.stringify(event))}}};
- const change=c=>broadcast(members(c),{type:'changed',conversation:c});
- const limit=(key,max)=>{let now=Date.now(),l=limits.get(key);if(!l||l.until<now)limits.set(key,l={n:0,until:now+60000});if(++l.n>max)fail(429,'Tente novamente em instantes')};
- const rateTimer=setInterval(()=>{for(const [k,v] of limits)if(v.until<Date.now())limits.delete(k);for(const [ws,p] of peers){if(!auth(p.req)||!p.alive)ws.terminate();else{p.alive=false;ws.ping()}}},30000);rateTimer.unref();
- const message=(u,c,body,client,attachment)=>transaction(db,()=>{
-  const previous=get('SELECT * FROM messages WHERE sender_id=? AND client_id=?',u.id,client);
-  if(previous){if(previous.conversation_id!==c)fail(409,'Identificador repetido');return previous}
-  const mid=id();run('INSERT INTO messages(id,conversation_id,sender_id,client_id,body,created) VALUES(?,?,?,?,?,?)',mid,c,u.id,client,body,Date.now());
-  if(attachment)run('INSERT INTO attachments VALUES(?,?,?,?,?)',attachment.id,mid,attachment.name,attachment.size,attachment.mime);
-  return get('SELECT * FROM messages WHERE id=?',mid);
- });
- const wss=new WebSocketServer({noServer:true,maxPayload:1024,perMessageDeflate:false});
- const server=createServer(async(req,res)=>{
-  res.setHeader('Cache-Control','no-store');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('X-Frame-Options','DENY');res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
-  const out=(data,status=200)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'});res.end(JSON.stringify(data))};
-  try{
-   const url=new URL(req.url,origin),p=url.pathname,m=req.method;
-   if(m==='GET'&&p==='/api/health')return out({status:'ok'});
-   if(!p.startsWith('/api/')){
-    if(m!=='GET')fail(405,'Método inválido');
-    const map={'/':['index.html','text/html; charset=utf-8'],'/app.js':['app.js','text/javascript; charset=utf-8'],'/style.css':['style.css','text/css'],'/manifest.webmanifest':['manifest.webmanifest','application/manifest+json'],'/sw.js':['sw.js','text/javascript'],'/icon.png':['icon.png','image/png'],'/icon-192.png':['icon-192.png','image/png']};
-    if(!map[p])fail(404,'Não encontrado');res.writeHead(200,{'Content-Type':map[p][1]});return res.end(readFileSync(join(root,map[p][0])));
-   }
-   if(!['GET','HEAD'].includes(m)&&req.headers.origin!==origin)fail(403,'Origem inválida');
-   if(m==='POST'&&p==='/api/activate'){
-    limit('activate:'+req.socket.remoteAddress,30);
-    const b=await json(req),code=str(b.code,80),label=str(b.label||'Navegador',80);
-    const result=transaction(db,()=>{
-      const a=get('SELECT a.*,u.active FROM activations a JOIN users u ON u.id=a.user_id WHERE hash=? AND expires>?',hash(code),Date.now());if(!a||!a.active)fail(401,'Código inválido ou expirado');
-      run('DELETE FROM activations WHERE hash=?',hash(code));const t=token();run('INSERT INTO devices(id,user_id,label,hash,created,expires) VALUES(?,?,?,?,?,?)',id(),a.user_id,label,hash(t),Date.now(),Date.now()+30*86400000);return t;
-    });res.setHeader('Set-Cookie','maia_session='+result+'; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000'+secure);return out({ok:true});
-   }
-   const u=must(req);limit('user:'+u.id,180);
-   if(m==='GET'&&p==='/api/me')return out({id:u.id,name:u.name,address:u.address,role:u.role,department:u.department,organization:get('SELECT name FROM organizations WHERE id=?',u.org_id).name,integrations:{meet:!!env.MEET_URL,remote:!!env.REMOTE_URL,chat:!!(env.CHAT_URL&&env.CHAT_TOKEN&&env.CHAT_MODEL),rag:false}});
-   if(m==='POST'&&p==='/api/logout'){run('UPDATE devices SET revoked=? WHERE id=?',Date.now(),u.device_id);for(const [ws,q] of peers)if(q.user.device_id===u.device_id)ws.close(1008);res.setHeader('Set-Cookie','maia_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0'+secure);return out({ok:true})}
-   if(m==='GET'&&p==='/api/contacts')return out(all('SELECT id,name,address,department FROM users WHERE org_id=? AND active=1 ORDER BY name',u.org_id).map(x=>({...x,online:[...peers.values()].some(q=>q.user.id===x.id&&auth(q.req))})));
-   if(m==='GET'&&p==='/api/devices')return out(all('SELECT id,label,created,expires,revoked FROM devices WHERE user_id=? ORDER BY created DESC',u.id).map(x=>({...x,current:x.id===u.device_id})));
-   if(m==='POST'&&p==='/api/devices/revoke'){const b=await json(req);run('UPDATE devices SET revoked=? WHERE id=? AND user_id=?',Date.now(),str(b.id),u.id);for(const [ws,q] of peers)if(q.user.device_id===b.id&&q.user.id===u.id)ws.close(1008);return out({ok:true})}
-   if(m==='GET'&&p==='/api/admin/users'){admin(u);return out(all('SELECT id,name,email,phone,department,address,active,role FROM users WHERE org_id=? ORDER BY name',u.org_id))}
-   if(m==='POST'&&p==='/api/admin/users'){admin(u);const b=await json(req),name=str(b.name),email=str(b.email).toLowerCase();if(!/^[^ @]+@[^ @]+\.[^ @]+$/.test(email))fail(400,'E-mail inválido');if(get('SELECT 1 FROM users WHERE org_id=? AND email=?',u.org_id,email))fail(409,'E-mail já cadastrado');const uid=id();const code=transaction(db,()=>{run('INSERT INTO users(id,org_id,address,name,email,phone,department,role) VALUES(?,?,?,?,?,?,?,?)',uid,u.org_id,address(db),name,email,String(b.phone||'').slice(0,40),String(b.department||'').slice(0,100),'member');audit(u,'user.created',uid);return activateCode(db,uid)});return out({id:uid,code},201)}
-   if(m==='POST'&&p==='/api/admin/activate'){admin(u);const b=await json(req),uid=str(b.id);if(!get('SELECT 1 FROM users WHERE id=? AND org_id=? AND active=1',uid,u.org_id))fail(404,'Usuário não encontrado');audit(u,'activation.issued',uid);return out({code:activateCode(db,uid)})}
-   if(m==='POST'&&p==='/api/admin/disable'){admin(u);const b=await json(req),uid=str(b.id);if(uid===u.id)fail(400,'Não desative sua conta');if(!get('SELECT 1 FROM users WHERE id=? AND org_id=? AND role=?',uid,u.org_id,'member'))fail(404,'Usuário não encontrado');transaction(db,()=>{run('UPDATE users SET active=0 WHERE id=?',uid);run('UPDATE devices SET revoked=? WHERE user_id=?',Date.now(),uid);run('DELETE FROM activations WHERE user_id=?',uid);audit(u,'user.disabled',uid)});for(const [ws,q] of peers)if(q.user.id===uid)ws.close(1008);return out({ok:true})}
-   if(m==='GET'&&p==='/api/conversations')return out(all(`SELECT c.id,c.type,CASE WHEN c.type='direct' THEN (SELECT name FROM users JOIN members mm ON users.id=mm.user_id WHERE mm.conversation_id=c.id AND users.id<>?) ELSE c.title END AS title,(SELECT count(*) FROM messages x WHERE x.conversation_id=c.id AND x.seq>m.last_read AND x.sender_id<>?) AS unread,(SELECT max(seq) FROM messages x WHERE x.conversation_id=c.id) AS latest FROM conversations c JOIN members m ON m.conversation_id=c.id WHERE c.org_id=? AND m.user_id=? ORDER BY latest DESC,c.title`,u.id,u.id,u.org_id,u.id));
-   if(m==='POST'&&p==='/api/conversations'){const b=await json(req);if(!['direct','group'].includes(b.type)||!Array.isArray(b.members)||b.members.length>100)fail(400,'Conversa inválida');const ids=[...new Set([u.id,...b.members])];if(ids.length<2||(b.type==='direct'&&ids.length!==2))fail(400,'Selecione contatos');for(const uid of ids)if(typeof uid!=='string'||!get('SELECT 1 FROM users WHERE id=? AND org_id=? AND active=1',uid,u.org_id))fail(404,'Contato inválido');const c=transaction(db,()=>{const k=b.type==='direct'?ids.slice().sort().join(':'):null;const old=k&&get('SELECT id FROM conversations WHERE direct_key=?',k);if(old)return old.id;const cid=id();run('INSERT INTO conversations VALUES(?,?,?,?,?)',cid,u.org_id,b.type,b.type==='group'?str(b.title):'',k);for(const uid of ids)run('INSERT INTO members(conversation_id,user_id) VALUES(?,?)',cid,uid);return cid});change(c);return out({id:c},201)}
-   const match=p.match(/^\/api\/conversations\/([a-f0-9-]+)\/(messages|read|upload|meet)$/);
-   if(match){const [,c,action]=match;member(u,c);
-    if(m==='GET'&&action==='messages'){const after=Math.max(0,Number(url.searchParams.get('after'))||0),before=Number(url.searchParams.get('before'))||0;let q=`SELECT x.*,u.name AS sender,a.id AS attachment_id,a.name AS attachment_name,a.size AS attachment_size,(SELECT count(*) FROM members rr WHERE rr.conversation_id=x.conversation_id AND rr.user_id<>x.sender_id AND rr.last_read>=x.seq) AS read_count FROM messages x JOIN users u ON u.id=x.sender_id LEFT JOIN attachments a ON a.message_id=x.id WHERE x.conversation_id=?`;return out(after?all(q+' AND x.seq>? ORDER BY x.seq LIMIT 100',c,after):before?all(q+' AND x.seq<? ORDER BY x.seq DESC LIMIT 100',c,before).reverse():all(q+' ORDER BY x.seq DESC LIMIT 100',c).reverse())}
-    if(m==='POST'&&action==='messages'){const b=await json(req);const msg=message(u,c,str(b.body,8000),str(b.client_id,100));change(c);return out(msg,201)}
-    if(m==='POST'&&action==='read'){const b=await json(req),seq=Number(b.seq);if(!Number.isSafeInteger(seq)||seq<0||seq>(get('SELECT max(seq) AS n FROM messages WHERE conversation_id=?',c).n||0))fail(400,'Sequência inválida');const changed=run('UPDATE members SET last_read=? WHERE conversation_id=? AND user_id=? AND last_read<?',seq,c,u.id,seq);if(changed.changes)broadcast(members(c),{type:'read',conversation:c});return out({ok:true})}
-    if(m==='POST'&&action==='upload'){const name=str(url.searchParams.get('name'),180).replace(/[\x00-\x1f\x7f/\\]/g,'_'),client=str(url.searchParams.get('client_id'),100);if(!/\.(pdf|png|jpe?g|webp|gif|txt|csv|ogg|mp3|webm|mp4)$/i.test(name))fail(415,'Tipo de arquivo não permitido');const data=await raw(req,10*1024*1024);if(!data.length)fail(400,'Arquivo vazio');const mimeByExt={pdf:'application/pdf',png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',webp:'image/webp',gif:'image/gif',txt:'text/plain',csv:'text/csv',ogg:'audio/ogg',mp3:'audio/mpeg',webm:'video/webm',mp4:'video/mp4'};must(req);member(u,c);const inspection=inspectMagicBytes(data,mimeByExt[name.split('.').pop().toLowerCase()]);if(!inspection.allowed)fail(415,'Conteúdo não corresponde ao tipo permitido');const previous=get('SELECT * FROM messages WHERE sender_id=? AND client_id=?',u.id,client);if(previous){if(previous.conversation_id!==c)fail(409,'Identificador repetido');return out(previous)}const aid=id(),path=join(files,aid);writeFileSync(path,data,{flag:'wx',mode:0o600});let msg;try{msg=message(u,c,'',client,{id:aid,name,size:data.length,mime:inspection.detectedMime})}catch(e){unlinkSync(path);throw e}change(c);return out(msg,201)}
-    if(m==='POST'&&action==='meet')return out({url:meetInvite(env),warning:'Link externo; acesso à sala depende do Maia Meet'});
-   }
-   if(m==='GET'&&/^\/api\/attachments\/[a-f0-9-]+$/.test(p)){const aid=p.split('/').pop();const a=get('SELECT a.*,x.conversation_id FROM attachments a JOIN messages x ON x.id=a.message_id WHERE a.id=?',aid);if(!a)fail(404,'Arquivo não encontrado');member(u,a.conversation_id);const path=join(files,aid);if(!statSync(path).isFile())fail(404,'Arquivo não encontrado');res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Length':a.size,'Content-Disposition':"attachment; filename*=UTF-8''"+encodeURIComponent(a.name).replace(/['()*]/g,x=>'%'+x.charCodeAt(0).toString(16))});return createReadStream(path).pipe(res)}
-   if(m==='POST'&&p==='/api/integrations/remote'){const b=await json(req);return out({url:remoteInvite(env,b.address)})}
-   if(m==='POST'&&p==='/api/integrations/chat'){const b=await json(req);if(aiBusy.has(u.id))fail(429,'Aguarde a resposta anterior');aiBusy.add(u.id);try{return out({answer:await askMaia(env,str(b.prompt,8000))})}finally{aiBusy.delete(u.id)}}
-   if(p==='/api/integrations/rag')fail(503,'RAG desativado até autorização por documento ser validada');
-   fail(404,'Não encontrado');
-  }catch(e){if(!res.headersSent)out({error:e.status?e.message:'Erro interno'},e.status||500);else res.destroy();if(!e.status)console.error('Internal error:',e.code||e.name)}
- });
- server.requestTimeout=35000;server.headersTimeout=10000;
- server.on('upgrade',(req,socket,head)=>{const u=auth(req);if(req.url!=='/ws'||req.headers.origin!==origin||!u||peers.size>=500){socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');return}wss.handleUpgrade(req,socket,head,ws=>{const p={req,user:u,alive:true};peers.set(ws,p);ws.on('pong',()=>p.alive=true);ws.on('message',()=>ws.close(1008,'Receive-only'));ws.on('error',()=>ws.terminate());ws.on('close',()=>{peers.delete(ws);broadcast(all('SELECT id FROM users WHERE org_id=?',u.org_id).map(x=>x.id),{type:'presence'})});ws.send(JSON.stringify({type:'ready'}));broadcast(all('SELECT id FROM users WHERE org_id=?',u.org_id).map(x=>x.id),{type:'presence'})})});
- server.on('close',()=>{clearInterval(rateTimer);for(const ws of peers.keys())ws.terminate();wss.close();db.close()});
- return {server,db,origin};
+import { createServer } from 'node:http';
+import {
+  readFileSync,
+  mkdirSync,
+  writeFileSync,
+  unlinkSync,
+  statSync,
+  createReadStream
+} from 'node:fs';
+import { resolve, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { WebSocketServer, WebSocket } from 'ws';
+import { openDb, transaction, getSchemaVersion } from './db.js';
+import { id, token, hash, hashPin, verifyPin, address, activateCode } from './identity.js';
+import { inspectMagicBytes, scanAttachment, sha256Hex } from './media.js';
+import {
+  meetInvite,
+  remoteInvite,
+  normalizeRemoteAddress,
+  askMaia,
+  streamMaia,
+  assertRagDisabled
+} from './integrations.js';
+
+const CLIENT_ROOT = fileURLToPath(new URL('../client/', import.meta.url));
+const APP_VERSION = '0.3.0';
+const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+const MAX_JSON_BYTES = 65_536;
+const MAX_MESSAGE_CHARS = 8_000;
+const SESSION_TTL_MS = 30 * 86_400_000;
+const REMOTE_REQUEST_TTL_MS = 15 * 60 * 1000;
+
+const STATIC_MAP = {
+  '/': ['index.html', 'text/html; charset=utf-8'],
+  '/theme.js': ['theme.js', 'text/javascript; charset=utf-8'],
+  '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
+  '/style.css': ['style.css', 'text/css; charset=utf-8'],
+  '/manifest.webmanifest': ['manifest.webmanifest', 'application/manifest+json'],
+  '/sw.js': ['sw.js', 'text/javascript; charset=utf-8'],
+  '/icon.png': ['icon.png', 'image/png'],
+  '/icon-192.png': ['icon-192.png', 'image/png']
+};
+
+const MIME_BY_EXT = {
+  pdf: 'application/pdf',
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp',
+  gif: 'image/gif',
+  txt: 'text/plain',
+  csv: 'text/csv',
+  ogg: 'audio/ogg',
+  mp3: 'audio/mpeg',
+  webm: 'video/webm',
+  mp4: 'video/mp4'
+};
+
+const fail = (status, message, extra = {}) => {
+  throw Object.assign(Error(message), { status, ...extra });
+};
+
+const str = (value, max = 200) => {
+  if (typeof value !== 'string') fail(400, 'Campo inválido');
+  const trimmed = value.trim();
+  if (!trimmed.length || value.length > max) fail(400, 'Campo inválido');
+  return trimmed;
+};
+
+const readRaw = async (req, max) => {
+  let total = 0;
+  const chunks = [];
+  for await (const chunk of req) {
+    total += chunk.length;
+    if (total > max) fail(413, 'Conteúdo muito grande');
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+};
+
+const readJson = async (req) => {
+  if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] || '')) {
+    fail(415, 'JSON obrigatório');
+  }
+  try {
+    const raw = await readRaw(req, MAX_JSON_BYTES);
+    const parsed = JSON.parse(raw.toString('utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      fail(400, 'JSON inválido');
+    }
+    return parsed;
+  } catch (e) {
+    if (e.status) throw e;
+    fail(400, 'JSON inválido');
+  }
+};
+
+const readSessionCookie = (req) =>
+  String(req.headers.cookie || '').match(/(?:^|;\s*)maia_session=([A-Za-z0-9_-]{43})(?:;|$)/)?.[1];
+
+const escapeLike = (term) => term.replace(/[\\%_]/g, (ch) => '\\' + ch);
+
+const escapeCsvField = (value) => {
+  let s = String(value ?? '');
+  if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+  if (/[",\r\n]/.test(s)) return '"' + s.replace(/"/g, '""') + '"';
+  return s;
+};
+
+export function createApp(env = process.env) {
+  const startedAt = Date.now();
+  const db = openDb(env.DB_PATH || 'data/work.sqlite');
+  const files = resolve(env.FILES_PATH || 'data/files');
+  mkdirSync(files, { recursive: true, mode: 0o700 });
+
+  const origin = new URL(env.PUBLIC_ORIGIN || 'http://127.0.0.1:3085').origin;
+  if (
+    !origin.startsWith('https://') &&
+    !(env.DEV_HTTP === '1' && ['127.0.0.1', 'localhost'].includes(new URL(origin).hostname))
+  ) {
+    throw Error('HTTPS required (DEV_HTTP=1 for loopback only)');
+  }
+  const secureCookie = origin.startsWith('https://') ? '; Secure' : '';
+
+  const rateLimitActivate = Math.max(1, Number(env.RATE_LIMIT_ACTIVATE) || 30);
+  const rateLimitUser = Math.max(1, Number(env.RATE_LIMIT_USER) || 180);
+  const rateLimitPin = Math.max(1, Number(env.RATE_LIMIT_PIN) || 10);
+  const callRingMs = Math.max(500, Number(env.CALL_RING_MS) || 45_000);
+
+  const peers = new Map();
+  const limits = new Map();
+  const aiBusy = new Set();
+  const lastSeenMemo = new Map();
+  const callTimers = new Map();
+  let closing = false;
+
+  const get = (q, ...a) => db.prepare(q).get(...a);
+  const all = (q, ...a) => db.prepare(q).all(...a);
+  const run = (q, ...a) => db.prepare(q).run(...a);
+
+  const auth = (req) => {
+    const t = readSessionCookie(req);
+    if (!t) return null;
+    const row = get(
+      `SELECT u.*, d.id AS device_id, d.locked_at AS device_locked_at, d.pin_hash AS device_pin_hash
+       FROM devices d
+       JOIN users u ON u.id = d.user_id
+       WHERE d.hash = ? AND d.revoked IS NULL AND d.expires > ? AND u.active = 1`,
+      hash(t),
+      Date.now()
+    );
+    if (row) {
+      const now = Date.now();
+      const prev = lastSeenMemo.get(row.device_id) || 0;
+      if (now - prev > 60_000) {
+        lastSeenMemo.set(row.device_id, now);
+        run('UPDATE devices SET last_seen = ? WHERE id = ?', now, row.device_id);
+      }
+    }
+    return row || null;
+  };
+
+  const must = (req, { allowLocked = false } = {}) => {
+    const u = auth(req);
+    if (!u) fail(401, 'Ative o dispositivo');
+    if (!allowLocked && u.device_locked_at) {
+      fail(423, 'Dispositivo bloqueado. Desbloqueie para continuar.');
+    }
+    return u;
+  };
+
+  const requireAdmin = (u) => {
+    if (u.role !== 'admin') fail(403, 'Administrador necessário');
+  };
+
+  const getMember = (u, cid) =>
+    get(
+      `SELECT c.*, m.role AS member_role, m.last_read, m.last_delivered
+       FROM conversations c
+       JOIN members m ON m.conversation_id = c.id
+       WHERE c.id = ? AND c.org_id = ? AND m.user_id = ?`,
+      cid,
+      u.org_id,
+      u.id
+    ) || fail(404, 'Conversa não encontrada');
+
+  const audit = (orgId, actorId, event, target) =>
+    run(
+      'INSERT INTO audit(org_id, actor_id, event, target, created) VALUES(?,?,?,?,?)',
+      orgId,
+      actorId,
+      event,
+      target,
+      Date.now()
+    );
+
+  const memberIds = (cid) =>
+    all('SELECT user_id FROM members WHERE conversation_id = ?', cid).map((x) => x.user_id);
+
+  const orgUserIds = (orgId) =>
+    all('SELECT id FROM users WHERE org_id = ? AND active = 1', orgId).map((x) => x.id);
+
+  const broadcast = (uids, event) => {
+    const uidSet = new Set(uids);
+    const payload = JSON.stringify(event);
+    for (const [ws, p] of peers) {
+      if (!uidSet.has(p.user.id)) continue;
+      const current = auth(p.req);
+      if (!current || current.device_locked_at) continue;
+      if (ws.readyState === WebSocket.OPEN) {
+        if (ws.bufferedAmount > 1024 * 1024) {
+          ws.terminate();
+        } else {
+          ws.send(payload);
+        }
+      }
+    }
+  };
+
+  const closeDeviceSockets = (deviceId) => {
+    for (const [ws, p] of peers) {
+      if (p.user.device_id === deviceId) ws.close(1008);
+    }
+  };
+
+  const closeUserSockets = (userId) => {
+    for (const [ws, p] of peers) {
+      if (p.user.id === userId) ws.close(1008);
+    }
+  };
+
+  const notifyChange = (cid, extraUids = []) =>
+    broadcast([...new Set([...memberIds(cid), ...extraUids])], {
+      type: 'changed',
+      conversation: cid
+    });
+
+  const limit = (key, max, windowMs = 60_000) => {
+    const now = Date.now();
+    let entry = limits.get(key);
+    if (!entry || entry.until < now) {
+      entry = { n: 0, until: now + windowMs };
+      limits.set(key, entry);
+    }
+    if (++entry.n > max) {
+      const retryAfter = Math.max(1, Math.ceil((entry.until - now) / 1000));
+      fail(429, 'Tente novamente em instantes', { retryAfter });
+    }
+  };
+
+  const rateTimer = setInterval(() => {
+    if (closing) return;
+    const now = Date.now();
+    for (const [k, v] of limits) {
+      if (v.until < now) limits.delete(k);
+    }
+    for (const [ws, p] of peers) {
+      const current = auth(p.req);
+      if (!current || current.device_locked_at || !p.alive) {
+        ws.terminate();
+      } else {
+        p.alive = false;
+        ws.ping();
+      }
+    }
+  }, 30_000);
+  rateTimer.unref();
+
+  const insertMessage = (
+    u,
+    cid,
+    body,
+    clientId,
+    { kind = 'text', attachment = null, replyToId = null } = {}
+  ) =>
+    transaction(db, () => {
+      const previous = get(
+        'SELECT * FROM messages WHERE sender_id = ? AND client_id = ?',
+        u.id,
+        clientId
+      );
+      if (previous) {
+        if (previous.conversation_id !== cid) fail(409, 'Identificador repetido');
+        return { message: previous, created: false };
+      }
+      if (replyToId) {
+        const target = get(
+          'SELECT id FROM messages WHERE id = ? AND conversation_id = ?',
+          replyToId,
+          cid
+        );
+        if (!target) fail(404, 'Mensagem referenciada não encontrada');
+      }
+      const mid = id();
+      const now = Date.now();
+      run(
+        'INSERT INTO messages(id, conversation_id, sender_id, client_id, body, created, kind, reply_to_id) VALUES(?,?,?,?,?,?,?,?)',
+        mid,
+        cid,
+        u.id,
+        clientId,
+        body,
+        now,
+        kind,
+        replyToId
+      );
+      if (attachment) {
+        run(
+          'INSERT INTO attachments(id, message_id, name, size, mime, scan_status, sha256, duration_ms) VALUES(?,?,?,?,?,?,?,?)',
+          attachment.id,
+          mid,
+          attachment.name,
+          attachment.size,
+          attachment.mime,
+          attachment.scanStatus || 'clean',
+          attachment.sha256 || '',
+          attachment.durationMs ?? null
+        );
+      }
+      return { message: get('SELECT * FROM messages WHERE id = ?', mid), created: true };
+    });
+
+  const insertSystemMessage = (u, cid, body) =>
+    insertMessage(u, cid, body, 'sys:' + id(), { kind: 'system' }).message;
+
+  const getCallWithMeta = (callId) =>
+    get(
+      `SELECT cl.*, u.name AS caller_name, c.type AS conversation_type, c.title AS conversation_title
+       FROM calls cl
+       JOIN users u ON u.id = cl.caller_id
+       JOIN conversations c ON c.id = cl.conversation_id
+       WHERE cl.id = ?`,
+      callId
+    );
+
+  const clearCallTimer = (callId) => {
+    const t = callTimers.get(callId);
+    if (t) {
+      clearTimeout(t);
+      callTimers.delete(callId);
+    }
+  };
+
+  const expireStaleCalls = () => {
+    const cutoff = Date.now() - callRingMs;
+    const stale = all("SELECT id, conversation_id FROM calls WHERE status = 'ringing' AND created < ?", cutoff);
+    for (const s of stale) {
+      clearCallTimer(s.id);
+      run("UPDATE calls SET status = 'missed', ended_at = ? WHERE id = ? AND status = 'ringing'", Date.now(), s.id);
+    }
+  };
+
+  const getOrgQuotas = (orgId) => {
+    const defaultQuota = Math.max(1024, Number(env.DEFAULT_QUOTA_BYTES) || 1073741824);
+    const defaultMaxUsers = Math.max(2, Number(env.DEFAULT_MAX_USERS) || 250);
+    const defaultMaxDevices = Math.max(1, Number(env.DEFAULT_MAX_DEVICES_PER_USER) || 10);
+    const org = get(
+      `SELECT o.id, o.name,
+              COALESCE(s.quota_bytes, ?) AS quota_bytes,
+              COALESCE(s.max_users, ?) AS max_users,
+              COALESCE(s.max_devices_per_user, ?) AS max_devices_per_user,
+              COALESCE(s.retention_days, 0) AS retention_days
+       FROM organizations o
+       LEFT JOIN org_settings s ON s.org_id = o.id
+       WHERE o.id = ?`,
+      defaultQuota,
+      defaultMaxUsers,
+      defaultMaxDevices,
+      orgId
+    );
+    const usedBytes =
+      get(
+        `SELECT COALESCE(SUM(a.size), 0) AS bytes
+         FROM attachments a
+         JOIN messages m ON m.id = a.message_id
+         JOIN conversations c ON c.id = m.conversation_id
+         WHERE c.org_id = ?`,
+        orgId
+      )?.bytes || 0;
+    const activeUsers =
+      get('SELECT count(*) AS n FROM users WHERE org_id = ? AND active = 1', orgId)?.n || 0;
+    const totalMessages =
+      get(
+        `SELECT count(*) AS n
+         FROM messages m
+         JOIN conversations c ON c.id = m.conversation_id
+         WHERE c.org_id = ?`,
+        orgId
+      )?.n || 0;
+    const totalAttachments =
+      get(
+        `SELECT count(*) AS n
+         FROM attachments a
+         JOIN messages m ON m.id = a.message_id
+         JOIN conversations c ON c.id = m.conversation_id
+         WHERE c.org_id = ?`,
+        orgId
+      )?.n || 0;
+    return {
+      used_bytes: Number(usedBytes),
+      quota_bytes: Number(org.quota_bytes),
+      active_users: Number(activeUsers),
+      max_users: Number(org.max_users),
+      max_devices_per_user: Number(org.max_devices_per_user),
+      retention_days: Number(org.retention_days),
+      total_messages: Number(totalMessages),
+      total_attachments: Number(totalAttachments)
+    };
+  };
+
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 1024, perMessageDeflate: false });
+
+  const server = createServer(async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader(
+      'Content-Security-Policy',
+      "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; media-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+    );
+
+    const out = (data, status = 200, extraHeaders = {}) => {
+      res.writeHead(status, {
+        'Content-Type': 'application/json; charset=utf-8',
+        ...extraHeaders
+      });
+      res.end(JSON.stringify(data));
+    };
+
+    try {
+      const url = new URL(req.url, origin);
+      const p = url.pathname;
+      const m = req.method;
+
+      if (m === 'GET' && p === '/api/health') {
+        return out({
+          status: 'ok',
+          version: APP_VERSION,
+          uptime_ms: Date.now() - startedAt,
+          schema_version: getSchemaVersion(db),
+          ws_peers: peers.size
+        });
+      }
+
+      if (!p.startsWith('/api/')) {
+        if (m !== 'GET') fail(405, 'Método inválido');
+        const entry = STATIC_MAP[p];
+        if (!entry) fail(404, 'Não encontrado');
+        res.writeHead(200, { 'Content-Type': entry[1] });
+        return res.end(readFileSync(join(CLIENT_ROOT, entry[0])));
+      }
+
+      if (!['GET', 'HEAD'].includes(m) && req.headers.origin !== origin) {
+        fail(403, 'Origem inválida');
+      }
+
+      // Device activation (unauthenticated, rate-limited by remote address)
+      if (m === 'POST' && p === '/api/activate') {
+        limit('activate:' + req.socket.remoteAddress, rateLimitActivate);
+        const b = await readJson(req);
+        const code = str(b.code, 80);
+        const label = str(b.label || 'Navegador', 80);
+        const sessionToken = transaction(db, () => {
+          const now = Date.now();
+          const defaultMaxDevices = Math.max(1, Number(env.DEFAULT_MAX_DEVICES_PER_USER) || 10);
+          const a = get(
+            `SELECT a.*, u.active, u.org_id,
+                    COALESCE(s.max_devices_per_user, ?) AS max_devices_per_user
+             FROM activations a
+             JOIN users u ON u.id = a.user_id
+             LEFT JOIN org_settings s ON s.org_id = u.org_id
+             WHERE a.hash = ? AND a.expires > ?`,
+            defaultMaxDevices,
+            hash(code),
+            now
+          );
+          if (!a || !a.active) fail(401, 'Código inválido ou expirado');
+
+          const activeDevices = get(
+            'SELECT count(*) AS n FROM devices WHERE user_id = ? AND revoked IS NULL AND expires > ?',
+            a.user_id,
+            now
+          ).n;
+          if (activeDevices >= a.max_devices_per_user) {
+            fail(
+              403,
+              'Limite de dispositivos ativos atingido. Revogue um dispositivo antes de ativar outro.'
+            );
+          }
+
+          run('DELETE FROM activations WHERE hash = ?', hash(code));
+          const t = token();
+          const did = id();
+          run(
+            'INSERT INTO devices(id, user_id, label, hash, created, expires, last_seen) VALUES(?,?,?,?,?,?,?)',
+            did,
+            a.user_id,
+            label,
+            hash(t),
+            now,
+            now + SESSION_TTL_MS,
+            now
+          );
+          audit(a.org_id, a.user_id, 'device.activated', did);
+          return t;
+        });
+        res.setHeader(
+          'Set-Cookie',
+          'maia_session=' +
+            sessionToken +
+            '; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000' +
+            secureCookie
+        );
+        return out({ ok: true });
+      }
+
+      // Routes permitted even while device is screen-locked
+      if (m === 'GET' && p === '/api/me') {
+        const u = must(req, { allowLocked: true });
+        limit('user:' + u.id, rateLimitUser);
+        const org = get('SELECT name FROM organizations WHERE id = ?', u.org_id);
+        return out({
+          id: u.id,
+          device_id: u.device_id,
+          name: u.name,
+          address: u.address,
+          role: u.role,
+          department: u.department,
+          organization: org.name,
+          locked: Boolean(u.device_locked_at),
+          has_pin: Boolean(u.device_pin_hash),
+          integrations: {
+            meet: Boolean(env.MEET_URL),
+            remote: Boolean(env.REMOTE_URL),
+            chat: Boolean(env.CHAT_URL && env.CHAT_TOKEN && env.CHAT_MODEL),
+            chat_stream: Boolean(env.CHAT_URL && env.CHAT_TOKEN && env.CHAT_MODEL),
+            rag: false
+          }
+        });
+      }
+
+      if (m === 'POST' && p === '/api/logout') {
+        const u = must(req, { allowLocked: true });
+        run('UPDATE devices SET revoked = ? WHERE id = ?', Date.now(), u.device_id);
+        audit(u.org_id, u.id, 'device.logout', u.device_id);
+        closeDeviceSockets(u.device_id);
+        res.setHeader(
+          'Set-Cookie',
+          'maia_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0' + secureCookie
+        );
+        return out({ ok: true });
+      }
+
+      if (m === 'POST' && p === '/api/device/unlock') {
+        const u = must(req, { allowLocked: true });
+        limit('pin:' + u.device_id, rateLimitPin);
+        const b = await readJson(req);
+        if (!u.device_locked_at) return out({ ok: true, locked: false });
+        if (u.device_pin_hash) {
+          const pin = str(b.pin, 32);
+          if (!verifyPin(pin, u.device_pin_hash)) {
+            audit(u.org_id, u.id, 'device.unlock_failed', u.device_id);
+            fail(401, 'PIN incorreto');
+          }
+        }
+        run('UPDATE devices SET locked_at = NULL WHERE id = ?', u.device_id);
+        audit(u.org_id, u.id, 'device.unlocked', u.device_id);
+        return out({ ok: true, locked: false });
+      }
+
+      // All remaining endpoints require an active, unlocked device session
+      const u = must(req);
+      limit('user:' + u.id, rateLimitUser);
+
+      // Device session token rotation (invalidates previous cookie immediately)
+      if (m === 'POST' && p === '/api/device/rotate') {
+        const newTok = token();
+        const now = Date.now();
+        run(
+          'UPDATE devices SET hash = ?, expires = ?, last_seen = ? WHERE id = ? AND user_id = ?',
+          hash(newTok),
+          now + SESSION_TTL_MS,
+          now,
+          u.device_id,
+          u.id
+        );
+        audit(u.org_id, u.id, 'device.rotated', u.device_id);
+        closeDeviceSockets(u.device_id);
+        res.setHeader(
+          'Set-Cookie',
+          'maia_session=' +
+            newTok +
+            '; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000' +
+            secureCookie
+        );
+        return out({ ok: true });
+      }
+
+      // Shared-PC screen lock management
+      if (m === 'POST' && p === '/api/device/pin') {
+        const b = await readJson(req);
+        if (b.pin === null || b.pin === '') {
+          if (u.device_pin_hash) {
+            const currentPin = str(b.current_pin, 32);
+            if (!verifyPin(currentPin, u.device_pin_hash)) fail(401, 'PIN atual incorreto');
+          }
+          run('UPDATE devices SET pin_hash = NULL WHERE id = ?', u.device_id);
+          audit(u.org_id, u.id, 'device.pin_cleared', u.device_id);
+          return out({ ok: true, has_pin: false });
+        }
+        const pin = str(b.pin, 32);
+        if (pin.length < 4 || pin.length > 12) {
+          fail(400, 'PIN deve ter entre 4 e 12 caracteres');
+        }
+        if (u.device_pin_hash) {
+          const currentPin = str(b.current_pin, 32);
+          if (!verifyPin(currentPin, u.device_pin_hash)) fail(401, 'PIN atual incorreto');
+        }
+        run('UPDATE devices SET pin_hash = ? WHERE id = ?', hashPin(pin), u.device_id);
+        audit(u.org_id, u.id, 'device.pin_set', u.device_id);
+        return out({ ok: true, has_pin: true });
+      }
+
+      if (m === 'POST' && p === '/api/device/lock') {
+        const now = Date.now();
+        run('UPDATE devices SET locked_at = ? WHERE id = ?', now, u.device_id);
+        audit(u.org_id, u.id, 'device.locked', u.device_id);
+        closeDeviceSockets(u.device_id);
+        return out({ ok: true, locked: true });
+      }
+
+      // Contacts & presence
+      if (m === 'GET' && p === '/api/contacts') {
+        const onlineUsers = new Set();
+        for (const [, peer] of peers) {
+          if (peer.user.org_id !== u.org_id) continue;
+          const current = auth(peer.req);
+          if (current && !current.device_locked_at) onlineUsers.add(current.id);
+        }
+        return out(
+          all(
+            'SELECT id, name, address, department FROM users WHERE org_id = ? AND active = 1 ORDER BY name',
+            u.org_id
+          ).map((x) => ({ ...x, online: onlineUsers.has(x.id) }))
+        );
+      }
+
+      // Devices
+      if (m === 'GET' && p === '/api/devices') {
+        return out(
+          all(
+            'SELECT id, label, created, expires, revoked, last_seen, locked_at FROM devices WHERE user_id = ? ORDER BY created DESC',
+            u.id
+          ).map((x) => ({ ...x, current: x.id === u.device_id }))
+        );
+      }
+
+      if (m === 'POST' && p === '/api/devices/revoke') {
+        const b = await readJson(req);
+        const did = str(b.id, 80);
+        const result = run(
+          'UPDATE devices SET revoked = ? WHERE id = ? AND user_id = ? AND revoked IS NULL',
+          Date.now(),
+          did,
+          u.id
+        );
+        if (result.changes) {
+          audit(u.org_id, u.id, 'device.revoked', did);
+          closeDeviceSockets(did);
+        }
+        return out({ ok: true });
+      }
+
+      // User's own registered Maia Remote workstations
+      if (m === 'GET' && p === '/api/remote/devices') {
+        return out(
+          all(
+            'SELECT id, label, remote_address, created FROM remote_devices WHERE user_id = ? AND org_id = ? ORDER BY created DESC',
+            u.id,
+            u.org_id
+          )
+        );
+      }
+
+      if (m === 'POST' && p === '/api/remote/devices') {
+        const b = await readJson(req);
+        const label = str(b.label, 80);
+        const digits = normalizeRemoteAddress(b.address);
+        if (!digits) fail(400, 'Endereço Remote inválido (informe 9 dígitos)');
+        const count = get('SELECT count(*) AS n FROM remote_devices WHERE user_id = ?', u.id).n;
+        if (count >= 20) fail(400, 'Limite de 20 computadores Remote cadastrados');
+        const dup = get(
+          'SELECT 1 FROM remote_devices WHERE user_id = ? AND remote_address = ?',
+          u.id,
+          digits
+        );
+        if (dup) fail(409, 'Endereço Remote já cadastrado neste perfil');
+        const rid = id();
+        const now = Date.now();
+        run(
+          'INSERT INTO remote_devices(id, org_id, user_id, label, remote_address, created) VALUES(?,?,?,?,?,?)',
+          rid,
+          u.org_id,
+          u.id,
+          label,
+          digits,
+          now
+        );
+        audit(u.org_id, u.id, 'remote.device_bound', rid);
+        return out({ id: rid, label, remote_address: digits, created: now }, 201);
+      }
+
+      const remoteDevDel = p.match(/^\/api\/remote\/devices\/([a-f0-9-]+)$/);
+      if (remoteDevDel && m === 'DELETE') {
+        const rid = remoteDevDel[1];
+        const resDel = run(
+          'DELETE FROM remote_devices WHERE id = ? AND user_id = ? AND org_id = ?',
+          rid,
+          u.id,
+          u.org_id
+        );
+        if (!resDel.changes) fail(404, 'Dispositivo Remote não encontrado');
+        audit(u.org_id, u.id, 'remote.device_unbound', rid);
+        return out({ ok: true });
+      }
+
+      // Administration
+      if (m === 'GET' && p === '/api/admin/users') {
+        requireAdmin(u);
+        return out(
+          all(
+            'SELECT id, name, email, phone, department, address, active, role FROM users WHERE org_id = ? ORDER BY name',
+            u.org_id
+          )
+        );
+      }
+
+      if (m === 'POST' && p === '/api/admin/users') {
+        requireAdmin(u);
+        const b = await readJson(req);
+        const name = str(b.name);
+        const email = str(b.email).toLowerCase();
+        if (!/^[^ @]+@[^ @]+\.[^ @]+$/.test(email)) fail(400, 'E-mail inválido');
+        if (get('SELECT 1 FROM users WHERE org_id = ? AND email = ?', u.org_id, email)) {
+          fail(409, 'E-mail já cadastrado');
+        }
+        const uid = id();
+        const code = transaction(db, () => {
+          const quotas = getOrgQuotas(u.org_id);
+          if (quotas.active_users >= quotas.max_users) {
+            fail(403, 'Limite de usuários da organização atingido');
+          }
+          run(
+            'INSERT INTO users(id, org_id, address, name, email, phone, department, role) VALUES(?,?,?,?,?,?,?,?)',
+            uid,
+            u.org_id,
+            address(db),
+            name,
+            email,
+            String(b.phone || '').slice(0, 40),
+            String(b.department || '').slice(0, 100),
+            'member'
+          );
+          audit(u.org_id, u.id, 'user.created', uid);
+          return activateCode(db, uid);
+        });
+        return out({ id: uid, code }, 201);
+      }
+
+      if (m === 'POST' && p === '/api/admin/activate') {
+        requireAdmin(u);
+        const b = await readJson(req);
+        const uid = str(b.id, 80);
+        if (!get('SELECT 1 FROM users WHERE id = ? AND org_id = ? AND active = 1', uid, u.org_id)) {
+          fail(404, 'Usuário não encontrado');
+        }
+        audit(u.org_id, u.id, 'activation.issued', uid);
+        return out({ code: activateCode(db, uid) });
+      }
+
+      if (m === 'POST' && p === '/api/admin/disable') {
+        requireAdmin(u);
+        const b = await readJson(req);
+        const uid = str(b.id, 80);
+        if (uid === u.id) fail(400, 'Não desative sua conta');
+        if (!get('SELECT 1 FROM users WHERE id = ? AND org_id = ? AND role = ?', uid, u.org_id, 'member')) {
+          fail(404, 'Usuário não encontrado');
+        }
+        transaction(db, () => {
+          run('UPDATE users SET active = 0 WHERE id = ?', uid);
+          run('UPDATE devices SET revoked = ? WHERE user_id = ?', Date.now(), uid);
+          run('DELETE FROM activations WHERE user_id = ?', uid);
+          audit(u.org_id, u.id, 'user.disabled', uid);
+        });
+        closeUserSockets(uid);
+        return out({ ok: true });
+      }
+
+      if (m === 'POST' && p === '/api/admin/enable') {
+        requireAdmin(u);
+        const b = await readJson(req);
+        const uid = str(b.id, 80);
+        if (!get('SELECT 1 FROM users WHERE id = ? AND org_id = ? AND role = ?', uid, u.org_id, 'member')) {
+          fail(404, 'Usuário não encontrado');
+        }
+        transaction(db, () => {
+          const quotas = getOrgQuotas(u.org_id);
+          const target = get('SELECT active FROM users WHERE id = ?', uid);
+          if (!target.active && quotas.active_users >= quotas.max_users) {
+            fail(403, 'Limite de usuários da organização atingido');
+          }
+          run('UPDATE users SET active = 1 WHERE id = ?', uid);
+          audit(u.org_id, u.id, 'user.enabled', uid);
+        });
+        return out({ ok: true });
+      }
+
+      if (m === 'POST' && p === '/api/admin/role') {
+        requireAdmin(u);
+        const b = await readJson(req);
+        const uid = str(b.id, 80);
+        const role = str(b.role, 20);
+        if (!['admin', 'member'].includes(role)) fail(400, 'Papel inválido');
+        const target = get(
+          'SELECT id, role, active FROM users WHERE id = ? AND org_id = ? AND active = 1',
+          uid,
+          u.org_id
+        );
+        if (!target) fail(404, 'Usuário não encontrado');
+        transaction(db, () => {
+          if (target.role === 'admin' && role === 'member') {
+            const admins = get(
+              "SELECT count(*) AS n FROM users WHERE org_id = ? AND role = 'admin' AND active = 1",
+              u.org_id
+            ).n;
+            if (admins <= 1) {
+              fail(400, 'A organização deve manter pelo menos um administrador ativo');
+            }
+          }
+          run('UPDATE users SET role = ? WHERE id = ?', role, uid);
+          audit(u.org_id, u.id, 'user.role_updated', `${uid}:${role}`);
+        });
+        return out({ ok: true, id: uid, role });
+      }
+
+      if (m === 'GET' && p === '/api/admin/quotas') {
+        requireAdmin(u);
+        return out(getOrgQuotas(u.org_id));
+      }
+
+      if (m === 'PATCH' && p === '/api/admin/quotas') {
+        requireAdmin(u);
+        const b = await readJson(req);
+        const current = getOrgQuotas(u.org_id);
+        const quotaBytes =
+          b.quota_bytes !== undefined ? Number(b.quota_bytes) : current.quota_bytes;
+        const maxUsers = b.max_users !== undefined ? Number(b.max_users) : current.max_users;
+        const maxDevices =
+          b.max_devices_per_user !== undefined
+            ? Number(b.max_devices_per_user)
+            : current.max_devices_per_user;
+        const retentionDays =
+          b.retention_days !== undefined ? Number(b.retention_days) : current.retention_days;
+
+        if (
+          !Number.isSafeInteger(quotaBytes) ||
+          quotaBytes < 1024 ||
+          quotaBytes > 100 * 1024 * 1024 * 1024
+        ) {
+          fail(400, 'Cota de armazenamento inválida');
+        }
+        if (!Number.isSafeInteger(maxUsers) || maxUsers < 2 || maxUsers > 10_000) {
+          fail(400, 'Limite de usuários inválido');
+        }
+        if (!Number.isSafeInteger(maxDevices) || maxDevices < 1 || maxDevices > 50) {
+          fail(400, 'Limite de dispositivos inválido');
+        }
+        if (!Number.isSafeInteger(retentionDays) || retentionDays < 0 || retentionDays > 3650) {
+          fail(400, 'Retenção inválida');
+        }
+
+        transaction(db, () => {
+          run(
+            `INSERT INTO org_settings(org_id, quota_bytes, max_users, max_devices_per_user, retention_days)
+             VALUES(?,?,?,?,?)
+             ON CONFLICT(org_id) DO UPDATE SET
+               quota_bytes = excluded.quota_bytes,
+               max_users = excluded.max_users,
+               max_devices_per_user = excluded.max_devices_per_user,
+               retention_days = excluded.retention_days`,
+            u.org_id,
+            quotaBytes,
+            maxUsers,
+            maxDevices,
+            retentionDays
+          );
+          audit(
+            u.org_id,
+            u.id,
+            'org.quotas_updated',
+            `bytes=${quotaBytes},users=${maxUsers},devices=${maxDevices},retention=${retentionDays}`
+          );
+        });
+        return out(getOrgQuotas(u.org_id));
+      }
+
+      if (m === 'GET' && p === '/api/admin/audit') {
+        requireAdmin(u);
+        const lim = Math.min(500, Math.max(1, Number(url.searchParams.get('limit')) || 100));
+        const before = Number(url.searchParams.get('before')) || 0;
+        const format = (url.searchParams.get('format') || 'json').toLowerCase();
+        const rows = before
+          ? all(
+              `SELECT a.id, a.actor_id, COALESCE(u.name, a.actor_id) AS actor_name, a.event, a.target, a.created
+               FROM audit a
+               LEFT JOIN users u ON u.id = a.actor_id
+               WHERE a.org_id = ? AND a.id < ?
+               ORDER BY a.id DESC LIMIT ?`,
+              u.org_id,
+              before,
+              lim
+            )
+          : all(
+              `SELECT a.id, a.actor_id, COALESCE(u.name, a.actor_id) AS actor_name, a.event, a.target, a.created
+               FROM audit a
+               LEFT JOIN users u ON u.id = a.actor_id
+               WHERE a.org_id = ?
+               ORDER BY a.id DESC LIMIT ?`,
+              u.org_id,
+              lim
+            );
+
+        if (format === 'csv') {
+          const lines = ['id,created_iso,actor_id,actor_name,event,target'];
+          for (const r of rows) {
+            lines.push(
+              [
+                r.id,
+                new Date(r.created).toISOString(),
+                r.actor_id,
+                r.actor_name,
+                r.event,
+                r.target
+              ]
+                .map(escapeCsvField)
+                .join(',')
+            );
+          }
+          res.writeHead(200, {
+            'Content-Type': 'text/csv; charset=utf-8',
+            'Content-Disposition': 'attachment; filename="maia-work-audit.csv"'
+          });
+          return res.end(lines.join('\n') + '\n');
+        }
+        return out(rows);
+      }
+
+      // Scoped message search (strictly restricted to user's own non-deleted messages in user's org)
+      if (m === 'GET' && p === '/api/search') {
+        const q = str(url.searchParams.get('q') || '', 120);
+        const cid = url.searchParams.get('conversation_id') || '';
+        const lim = Math.min(50, Math.max(1, Number(url.searchParams.get('limit')) || 30));
+        const pattern = `%${escapeLike(q.toLowerCase())}%`;
+
+        let sql = `
+          SELECT
+            x.seq, x.id, x.conversation_id, x.sender_id, x.body, x.created, x.kind,
+            sender.name AS sender,
+            c.type AS conversation_type,
+            CASE WHEN c.type = 'direct' THEN (
+              SELECT u2.name FROM users u2
+              JOIN members m2 ON u2.id = m2.user_id
+              WHERE m2.conversation_id = c.id AND u2.id <> ?
+            ) ELSE c.title END AS conversation_title
+          FROM messages x
+          JOIN conversations c ON c.id = x.conversation_id
+          JOIN members m ON m.conversation_id = c.id AND m.user_id = ?
+          JOIN users sender ON sender.id = x.sender_id
+          LEFT JOIN attachments a ON a.message_id = x.id
+          WHERE c.org_id = ?
+            AND x.deleted_at IS NULL
+            AND (lower(x.body) LIKE ? ESCAPE '\\' OR lower(COALESCE(a.name, '')) LIKE ? ESCAPE '\\')
+        `;
+        const params = [u.id, u.id, u.org_id, pattern, pattern];
+        if (cid) {
+          getMember(u, cid);
+          sql += ' AND x.conversation_id = ?';
+          params.push(cid);
+        }
+        sql += ' ORDER BY x.seq DESC LIMIT ?';
+        params.push(lim);
+        return out(all(sql, ...params));
+      }
+
+      // Active / ringing calls for the authenticated user
+      if (m === 'GET' && p === '/api/calls/active') {
+        expireStaleCalls();
+        return out(
+          all(
+            `SELECT cl.*, usr.name AS caller_name, c.type AS conversation_type,
+                    CASE WHEN c.type = 'direct' THEN (
+                      SELECT u2.name FROM users u2 JOIN members m2 ON u2.id = m2.user_id
+                      WHERE m2.conversation_id = c.id AND u2.id <> ?
+                    ) ELSE c.title END AS conversation_title
+             FROM calls cl
+             JOIN conversations c ON c.id = cl.conversation_id
+             JOIN members m ON m.conversation_id = c.id AND m.user_id = ?
+             JOIN users usr ON usr.id = cl.caller_id
+             WHERE cl.org_id = ? AND cl.status IN ('ringing','active')
+             ORDER BY cl.created DESC`,
+            u.id,
+            u.id,
+            u.org_id
+          )
+        );
+      }
+
+      // Call lifecycle actions: POST /api/calls/:id/(accept|decline|end)
+      const callActionMatch = p.match(/^\/api\/calls\/([a-f0-9-]+)\/(accept|decline|end)$/);
+      if (callActionMatch && m === 'POST') {
+        const [, callId, action] = callActionMatch;
+        expireStaleCalls();
+        const call = get('SELECT * FROM calls WHERE id = ? AND org_id = ?', callId, u.org_id);
+        if (!call) fail(404, 'Chamada não encontrada');
+        const conv = getMember(u, call.conversation_id);
+
+        if (action === 'accept') {
+          if (!['ringing', 'active'].includes(call.status)) {
+            fail(409, 'Chamada já foi encerrada');
+          }
+          clearCallTimer(callId);
+          run(
+            "UPDATE calls SET status = 'active', answered_at = COALESCE(answered_at, ?) WHERE id = ?",
+            Date.now(),
+            callId
+          );
+          audit(u.org_id, u.id, 'call.accepted', callId);
+          const updated = getCallWithMeta(callId);
+          broadcast(memberIds(call.conversation_id), { type: 'call.accepted', call: updated });
+          return out({ call: updated, url: updated.room_url, room_id: updated.room_id });
+        }
+
+        if (action === 'decline') {
+          if (call.status !== 'ringing') fail(409, 'Chamada não está tocando');
+          if (conv.type === 'direct' || call.caller_id === u.id) {
+            clearCallTimer(callId);
+            run("UPDATE calls SET status = 'declined', ended_at = ? WHERE id = ?", Date.now(), callId);
+            insertSystemMessage(u, call.conversation_id, `${u.name} recusou a chamada.`);
+          }
+          audit(u.org_id, u.id, 'call.declined', callId);
+          const updated = getCallWithMeta(callId);
+          broadcast(memberIds(call.conversation_id), { type: 'call.declined', call: updated });
+          notifyChange(call.conversation_id);
+          return out({ call: updated });
+        }
+
+        if (action === 'end') {
+          if (!['ringing', 'active'].includes(call.status)) return out({ call: getCallWithMeta(callId) });
+          clearCallTimer(callId);
+          run("UPDATE calls SET status = 'ended', ended_at = ? WHERE id = ?", Date.now(), callId);
+          insertSystemMessage(u, call.conversation_id, `Chamada encerrada por ${u.name}.`);
+          audit(u.org_id, u.id, 'call.ended', callId);
+          const updated = getCallWithMeta(callId);
+          broadcast(memberIds(call.conversation_id), { type: 'call.ended', call: updated });
+          notifyChange(call.conversation_id);
+          return out({ call: updated });
+        }
+      }
+
+      // Remote consent response: POST /api/remote-requests/:id/respond
+      const remoteRespondMatch = p.match(/^\/api\/remote-requests\/([a-f0-9-]+)\/respond$/);
+      if (remoteRespondMatch && m === 'POST') {
+        const reqId = remoteRespondMatch[1];
+        const rr = get('SELECT * FROM remote_requests WHERE id = ? AND org_id = ?', reqId, u.org_id);
+        if (!rr) fail(404, 'Solicitação não encontrada');
+        getMember(u, rr.conversation_id);
+        // STRICT CONSENT INVARIANT: only the target user can approve or decline!
+        if (rr.target_user_id !== u.id) {
+          fail(403, 'Apenas o usuário destinatário pode aprovar ou recusar o acesso remoto');
+        }
+        if (rr.status !== 'pending') fail(409, 'Solicitação já respondida');
+        if (Date.now() - rr.created > REMOTE_REQUEST_TTL_MS) {
+          run("UPDATE remote_requests SET status = 'expired' WHERE id = ?", reqId);
+          fail(410, 'Solicitação expirada');
+        }
+
+        const b = await readJson(req);
+        const decision = str(b.decision, 20);
+        if (!['approve', 'decline'].includes(decision)) fail(400, 'Decisão inválida');
+
+        if (decision === 'decline') {
+          run(
+            "UPDATE remote_requests SET status = 'declined', responded_at = ? WHERE id = ?",
+            Date.now(),
+            reqId
+          );
+          insertSystemMessage(u, rr.conversation_id, `${u.name} recusou a solicitação de suporte remoto.`);
+          audit(u.org_id, u.id, 'remote.declined', reqId);
+          const updated = get('SELECT * FROM remote_requests WHERE id = ?', reqId);
+          broadcast(memberIds(rr.conversation_id), {
+            type: 'remote.updated',
+            conversation: rr.conversation_id,
+            request: updated
+          });
+          notifyChange(rr.conversation_id);
+          return out({ request: updated });
+        }
+
+        // Approve: require explicit remote device binding or explicit 9-digit Remote address
+        let digits = null;
+        let label = '';
+        if (b.device_id) {
+          const dev = get(
+            'SELECT label, remote_address FROM remote_devices WHERE id = ? AND user_id = ? AND org_id = ?',
+            str(b.device_id, 80),
+            u.id,
+            u.org_id
+          );
+          if (!dev) fail(404, 'Dispositivo Remote não encontrado');
+          digits = dev.remote_address;
+          label = dev.label;
+        } else {
+          digits = normalizeRemoteAddress(b.address);
+          label = String(b.label || '').trim().slice(0, 80);
+        }
+        if (!digits) fail(400, 'Informe o endereço de 9 dígitos do Maia Remote para aprovar');
+
+        const inviteUrl = remoteInvite(env, digits);
+        run(
+          "UPDATE remote_requests SET status = 'approved', target_label = ?, target_remote_address = ?, responded_at = ? WHERE id = ?",
+          label,
+          digits,
+          Date.now(),
+          reqId
+        );
+        insertSystemMessage(
+          u,
+          rr.conversation_id,
+          `${u.name} aprovou a solicitação de suporte remoto${label ? ` (${label})` : ''}. A confirmação final ainda ocorre no Maia Remote.`
+        );
+        audit(u.org_id, u.id, 'remote.approved', reqId);
+        const updated = get('SELECT * FROM remote_requests WHERE id = ?', reqId);
+        broadcast(memberIds(rr.conversation_id), {
+          type: 'remote.updated',
+          conversation: rr.conversation_id,
+          request: updated
+        });
+        notifyChange(rr.conversation_id);
+        return out({ request: updated, url: inviteUrl });
+      }
+
+      // Conversations list & creation
+      if (m === 'GET' && p === '/api/conversations') {
+        return out(
+          all(
+            `SELECT
+               c.id,
+               c.type,
+               m.role AS my_role,
+               CASE WHEN c.type = 'direct' THEN (
+                 SELECT name FROM users JOIN members mm ON users.id = mm.user_id
+                 WHERE mm.conversation_id = c.id AND users.id <> ?
+               ) ELSE c.title END AS title,
+               CASE WHEN c.type = 'direct' THEN (
+                 SELECT users.id FROM users JOIN members mm ON users.id = mm.user_id
+                 WHERE mm.conversation_id = c.id AND users.id <> ?
+               ) ELSE NULL END AS peer_id,
+               (SELECT count(*) FROM members mm WHERE mm.conversation_id = c.id) AS member_count,
+               (SELECT count(*) FROM messages x WHERE x.conversation_id = c.id AND x.seq > m.last_read AND x.sender_id <> ? AND x.kind <> 'system' AND x.deleted_at IS NULL) AS unread,
+               (SELECT max(seq) FROM messages x WHERE x.conversation_id = c.id) AS latest,
+               (SELECT x.body FROM messages x WHERE x.conversation_id = c.id ORDER BY x.seq DESC LIMIT 1) AS last_body,
+               (SELECT x.kind FROM messages x WHERE x.conversation_id = c.id ORDER BY x.seq DESC LIMIT 1) AS last_kind,
+               (SELECT x.created FROM messages x WHERE x.conversation_id = c.id ORDER BY x.seq DESC LIMIT 1) AS last_created,
+               (SELECT x.deleted_at FROM messages x WHERE x.conversation_id = c.id ORDER BY x.seq DESC LIMIT 1) AS last_deleted_at,
+               (SELECT a.name FROM messages x LEFT JOIN attachments a ON a.message_id = x.id WHERE x.conversation_id = c.id ORDER BY x.seq DESC LIMIT 1) AS last_attachment
+             FROM conversations c
+             JOIN members m ON m.conversation_id = c.id
+             WHERE c.org_id = ? AND m.user_id = ?
+             ORDER BY latest DESC, title`,
+            u.id,
+            u.id,
+            u.id,
+            u.org_id,
+            u.id
+          )
+        );
+      }
+
+      if (m === 'POST' && p === '/api/conversations') {
+        const b = await readJson(req);
+        if (!['direct', 'group'].includes(b.type) || !Array.isArray(b.members) || b.members.length > 100) {
+          fail(400, 'Conversa inválida');
+        }
+        const ids = [...new Set([u.id, ...b.members])];
+        if (ids.length < 2 || (b.type === 'direct' && ids.length !== 2)) {
+          fail(400, 'Selecione contatos');
+        }
+        for (const uid of ids) {
+          if (
+            typeof uid !== 'string' ||
+            !get('SELECT 1 FROM users WHERE id = ? AND org_id = ? AND active = 1', uid, u.org_id)
+          ) {
+            fail(404, 'Contato inválido');
+          }
+        }
+        const cid = transaction(db, () => {
+          const directKey = b.type === 'direct' ? ids.slice().sort().join(':') : null;
+          const existing =
+            directKey && get('SELECT id FROM conversations WHERE direct_key = ?', directKey);
+          if (existing) return existing.id;
+          const newId = id();
+          const title = b.type === 'group' ? str(b.title, 120) : '';
+          const now = Date.now();
+          run(
+            'INSERT INTO conversations(id, org_id, type, title, direct_key) VALUES(?,?,?,?,?)',
+            newId,
+            u.org_id,
+            b.type,
+            title,
+            directKey
+          );
+          for (const uid of ids) {
+            const role = b.type === 'group' && uid === u.id ? 'owner' : 'member';
+            run(
+              'INSERT INTO members(conversation_id, user_id, role, joined_at) VALUES(?,?,?,?)',
+              newId,
+              uid,
+              role,
+              now
+            );
+          }
+          if (b.type === 'group') {
+            audit(u.org_id, u.id, 'group.created', newId);
+          }
+          return newId;
+        });
+        notifyChange(cid);
+        return out({ id: cid }, 201);
+      }
+
+      // Single conversation rename: PATCH /api/conversations/:id
+      const convOnlyMatch = p.match(/^\/api\/conversations\/([a-f0-9-]+)$/);
+      if (convOnlyMatch && m === 'PATCH') {
+        const cid = convOnlyMatch[1];
+        const conv = getMember(u, cid);
+        if (conv.type !== 'group') fail(400, 'Apenas grupos podem ser renomeados');
+        if (conv.member_role !== 'owner' && u.role !== 'admin') {
+          fail(403, 'Apenas o responsável pelo grupo ou administrador pode editar');
+        }
+        const b = await readJson(req);
+        const title = str(b.title, 120);
+        transaction(db, () => {
+          run('UPDATE conversations SET title = ? WHERE id = ?', title, cid);
+          audit(u.org_id, u.id, 'group.renamed', cid);
+        });
+        insertSystemMessage(u, cid, `${u.name} renomeou o grupo para "${title}".`);
+        notifyChange(cid);
+        return out({ id: cid, title });
+      }
+
+      // Edit or soft-delete a specific message: PATCH/DELETE /api/conversations/:id/messages/:msgId
+      const msgItemMatch = p.match(/^\/api\/conversations\/([a-f0-9-]+)\/messages\/([a-f0-9-]+)$/);
+      if (msgItemMatch && (m === 'PATCH' || m === 'DELETE')) {
+        const [, cid, msgId] = msgItemMatch;
+        const conv = getMember(u, cid);
+        const target = get(
+          'SELECT * FROM messages WHERE id = ? AND conversation_id = ?',
+          msgId,
+          cid
+        );
+        if (!target) fail(404, 'Mensagem não encontrada');
+
+        if (m === 'PATCH') {
+          if (target.sender_id !== u.id) fail(403, 'Apenas o autor pode editar esta mensagem');
+          if (target.kind !== 'text' || target.deleted_at) {
+            fail(400, 'Esta mensagem não pode ser editada');
+          }
+          const b = await readJson(req);
+          const body = str(b.body, MAX_MESSAGE_CHARS);
+          const now = Date.now();
+          transaction(db, () => {
+            run('UPDATE messages SET body = ?, edited_at = ? WHERE id = ?', body, now, msgId);
+            audit(u.org_id, u.id, 'message.edited', msgId);
+          });
+          notifyChange(cid);
+          return out(get('SELECT * FROM messages WHERE id = ?', msgId));
+        }
+
+        // DELETE (soft delete + physical attachment purge)
+        if (target.kind === 'system') fail(400, 'Mensagens do sistema não podem ser removidas');
+        if (target.deleted_at) return out({ ok: true, id: msgId, deleted_at: target.deleted_at });
+        const canDelete =
+          target.sender_id === u.id || u.role === 'admin' || conv.member_role === 'owner';
+        if (!canDelete) fail(403, 'Sem permissão para excluir esta mensagem');
+
+        const now = Date.now();
+        const att = get('SELECT id FROM attachments WHERE message_id = ?', msgId);
+        transaction(db, () => {
+          if (att) run('DELETE FROM attachments WHERE id = ?', att.id);
+          run('UPDATE messages SET body = ?, deleted_at = ? WHERE id = ?', '', now, msgId);
+          audit(u.org_id, u.id, 'message.deleted', msgId);
+        });
+        if (att) {
+          try {
+            unlinkSync(join(files, att.id));
+          } catch {
+            // File may already be missing
+          }
+        }
+        notifyChange(cid);
+        return out({ ok: true, id: msgId, deleted_at: now });
+      }
+
+      // Remove/leave group member: DELETE /api/conversations/:id/members/:userId
+      const removeMemberMatch = p.match(/^\/api\/conversations\/([a-f0-9-]+)\/members\/([a-f0-9-]+)$/);
+      if (removeMemberMatch && m === 'DELETE') {
+        const [, cid, targetId] = removeMemberMatch;
+        const conv = getMember(u, cid);
+        if (conv.type !== 'group') fail(400, 'Apenas grupos permitem editar membros');
+        const isSelf = targetId === u.id;
+        if (!isSelf && conv.member_role !== 'owner' && u.role !== 'admin') {
+          fail(403, 'Apenas o responsável pelo grupo ou administrador pode remover membros');
+        }
+        const targetRow = get(
+          `SELECT m.user_id, m.role, usr.name
+           FROM members m
+           JOIN users usr ON usr.id = m.user_id
+           WHERE m.conversation_id = ? AND m.user_id = ?`,
+          cid,
+          targetId
+        );
+        if (!targetRow) fail(404, 'Membro não encontrado');
+
+        const remainingBefore = memberIds(cid);
+        if (remainingBefore.length <= 1) {
+          fail(400, 'O grupo precisa manter ao menos um participante');
+        }
+
+        transaction(db, () => {
+          run('DELETE FROM members WHERE conversation_id = ? AND user_id = ?', cid, targetId);
+          run(
+            'DELETE FROM device_receipts WHERE conversation_id = ? AND user_id = ?',
+            cid,
+            targetId
+          );
+          const owners = get(
+            "SELECT count(*) AS n FROM members WHERE conversation_id = ? AND role = 'owner'",
+            cid
+          ).n;
+          if (owners === 0) {
+            const nextOwner = get(
+              'SELECT user_id FROM members WHERE conversation_id = ? ORDER BY joined_at ASC, user_id ASC LIMIT 1',
+              cid
+            );
+            if (nextOwner) {
+              run(
+                "UPDATE members SET role = 'owner' WHERE conversation_id = ? AND user_id = ?",
+                cid,
+                nextOwner.user_id
+              );
+            }
+          }
+          audit(
+            u.org_id,
+            u.id,
+            isSelf ? 'group.member_left' : 'group.member_removed',
+            `${cid}:${targetId}`
+          );
+        });
+        insertSystemMessage(
+          u,
+          cid,
+          isSelf ? `${u.name} saiu do grupo.` : `${u.name} removeu ${targetRow.name} do grupo.`
+        );
+        notifyChange(cid, [targetId]);
+        return out({ ok: true });
+      }
+
+      // Conversation actions
+      const match = p.match(
+        /^\/api\/conversations\/([a-f0-9-]+)\/(messages|read|delivered|upload|meet|members|typing|calls|remote-requests)$/
+      );
+      if (match) {
+        const [, cid, action] = match;
+        const conv = getMember(u, cid);
+
+        if (m === 'POST' && action === 'typing') {
+          limit(`typing:${u.id}:${cid}`, 30);
+          const others = memberIds(cid).filter((uid) => uid !== u.id);
+          broadcast(others, { type: 'typing', conversation: cid, user_id: u.id, name: u.name });
+          return out({ ok: true });
+        }
+
+        if (m === 'POST' && action === 'calls') {
+          expireStaleCalls();
+          const b = await readJson(req);
+          const mode = b.mode === 'audio' ? 'audio' : 'video';
+          const existing = get(
+            "SELECT id FROM calls WHERE conversation_id = ? AND status IN ('ringing','active')",
+            cid
+          );
+          if (existing) fail(409, 'Já existe uma chamada ativa nesta conversa');
+
+          const roomUrl = meetInvite(env);
+          const roomId = new URL(roomUrl).searchParams.get('room');
+          const callId = id();
+          const now = Date.now();
+          run(
+            "INSERT INTO calls(id, org_id, conversation_id, caller_id, room_id, room_url, mode, status, created) VALUES(?,?,?,?,?,?,?,'ringing',?)",
+            callId,
+            u.org_id,
+            cid,
+            u.id,
+            roomId,
+            roomUrl,
+            mode,
+            now
+          );
+          insertSystemMessage(
+            u,
+            cid,
+            `${u.name} iniciou uma chamada de ${mode === 'audio' ? 'áudio' : 'vídeo'} (Maia Meet).`
+          );
+          audit(u.org_id, u.id, 'call.started', callId);
+
+          const callObj = getCallWithMeta(callId);
+          const timer = setTimeout(() => {
+            callTimers.delete(callId);
+            if (closing) return;
+            const resUp = run(
+              "UPDATE calls SET status = 'missed', ended_at = ? WHERE id = ? AND status = 'ringing'",
+              Date.now(),
+              callId
+            );
+            if (resUp.changes) {
+              const missed = getCallWithMeta(callId);
+              broadcast(memberIds(cid), { type: 'call.missed', call: missed });
+            }
+          }, callRingMs);
+          timer.unref();
+          callTimers.set(callId, timer);
+
+          broadcast(memberIds(cid), { type: 'call.ringing', call: callObj });
+          notifyChange(cid);
+          return out(
+            {
+              call: callObj,
+              url: roomUrl,
+              room_id: roomId,
+              warning:
+                'Chamada redireciona para o Maia Meet; o link da sala não substitui autenticação no Work.'
+            },
+            201
+          );
+        }
+
+        if (m === 'GET' && action === 'remote-requests') {
+          run(
+            "UPDATE remote_requests SET status = 'expired' WHERE conversation_id = ? AND status = 'pending' AND created < ?",
+            cid,
+            Date.now() - REMOTE_REQUEST_TTL_MS
+          );
+          const rows = all(
+            `SELECT rr.*, req_u.name AS requester_name, tgt_u.name AS target_name
+             FROM remote_requests rr
+             JOIN users req_u ON req_u.id = rr.requester_id
+             JOIN users tgt_u ON tgt_u.id = rr.target_user_id
+             WHERE rr.conversation_id = ? AND rr.org_id = ?
+             ORDER BY rr.created DESC LIMIT 20`,
+            cid,
+            u.org_id
+          ).map((row) => ({
+            ...row,
+            connect_url:
+              row.status === 'approved' && row.target_remote_address && env.REMOTE_URL
+                ? remoteInvite(env, row.target_remote_address)
+                : null
+          }));
+          return out(rows);
+        }
+
+        if (m === 'POST' && action === 'remote-requests') {
+          if (!env.REMOTE_URL) fail(503, 'Integração Maia Remote não configurada');
+          const b = await readJson(req);
+          const targetId = str(b.target_user_id, 80);
+          if (targetId === u.id) fail(400, 'Selecione outro participante da conversa');
+          const targetMember = get(
+            'SELECT u.id, u.name FROM members m JOIN users u ON u.id = m.user_id WHERE m.conversation_id = ? AND m.user_id = ? AND u.active = 1',
+            cid,
+            targetId
+          );
+          if (!targetMember) fail(404, 'Participante não encontrado nesta conversa');
+          const reason = String(b.reason || '').trim().slice(0, 200);
+          const reqId = id();
+          const now = Date.now();
+          run(
+            "INSERT INTO remote_requests(id, org_id, conversation_id, requester_id, target_user_id, reason, status, created) VALUES(?,?,?,?,?,?,'pending',?)",
+            reqId,
+            u.org_id,
+            cid,
+            u.id,
+            targetId,
+            reason,
+            now
+          );
+          insertSystemMessage(
+            u,
+            cid,
+            `${u.name} solicitou suporte remoto para ${targetMember.name}${reason ? ` — ${reason}` : ''}.`
+          );
+          audit(u.org_id, u.id, 'remote.requested', reqId);
+          const createdReq = get(
+            `SELECT rr.*, req_u.name AS requester_name, tgt_u.name AS target_name
+             FROM remote_requests rr
+             JOIN users req_u ON req_u.id = rr.requester_id
+             JOIN users tgt_u ON tgt_u.id = rr.target_user_id
+             WHERE rr.id = ?`,
+            reqId
+          );
+          broadcast(memberIds(cid), {
+            type: 'remote.requested',
+            conversation: cid,
+            request: createdReq
+          });
+          notifyChange(cid);
+          return out({ request: createdReq }, 201);
+        }
+
+        if (m === 'GET' && action === 'members') {
+          const onlineUsers = new Set();
+          for (const [, peer] of peers) {
+            if (peer.user.org_id !== u.org_id) continue;
+            const current = auth(peer.req);
+            if (current && !current.device_locked_at) onlineUsers.add(current.id);
+          }
+          const rows = all(
+            `SELECT usr.id, usr.name, usr.address, usr.department, m.role, m.last_delivered, m.last_read, m.joined_at
+             FROM members m
+             JOIN users usr ON usr.id = m.user_id
+             WHERE m.conversation_id = ?
+             ORDER BY CASE WHEN m.role = 'owner' THEN 0 ELSE 1 END, usr.name`,
+            cid
+          ).map((r) => ({ ...r, online: onlineUsers.has(r.id) }));
+          return out(rows);
+        }
+
+        if (m === 'POST' && action === 'members') {
+          if (conv.type !== 'group') fail(400, 'Apenas grupos permitem adicionar membros');
+          if (conv.member_role !== 'owner' && u.role !== 'admin') {
+            fail(403, 'Apenas o responsável pelo grupo ou administrador pode adicionar membros');
+          }
+          const b = await readJson(req);
+          if (!Array.isArray(b.members) || !b.members.length || b.members.length > 50) {
+            fail(400, 'Selecione contatos válidos');
+          }
+          const existingIds = new Set(memberIds(cid));
+          const toAdd = [...new Set(b.members)].filter((uid) => !existingIds.has(uid));
+          if (!toAdd.length) return out({ added: [] });
+          if (existingIds.size + toAdd.length > 100) {
+            fail(400, 'Limite de 100 participantes por grupo');
+          }
+          const names = [];
+          for (const uid of toAdd) {
+            const found =
+              typeof uid === 'string' &&
+              get('SELECT id, name FROM users WHERE id = ? AND org_id = ? AND active = 1', uid, u.org_id);
+            if (!found) fail(404, 'Contato inválido');
+            names.push(found.name);
+          }
+          const now = Date.now();
+          transaction(db, () => {
+            for (const uid of toAdd) {
+              run(
+                "INSERT INTO members(conversation_id, user_id, role, joined_at) VALUES(?,?,'member',?)",
+                cid,
+                uid,
+                now
+              );
+            }
+            audit(u.org_id, u.id, 'group.members_added', `${cid}:${toAdd.join(',')}`);
+          });
+          insertSystemMessage(u, cid, `${u.name} adicionou ${names.join(', ')} ao grupo.`);
+          notifyChange(cid);
+          return out({ added: toAdd }, 201);
+        }
+
+        if (m === 'GET' && action === 'messages') {
+          const after = Math.max(0, Number(url.searchParams.get('after')) || 0);
+          const before = Math.max(0, Number(url.searchParams.get('before')) || 0);
+          const lim = Math.min(100, Math.max(1, Number(url.searchParams.get('limit')) || 100));
+          const baseSql = `
+            SELECT
+              x.*,
+              u.name AS sender,
+              a.id AS attachment_id,
+              a.name AS attachment_name,
+              a.size AS attachment_size,
+              a.mime AS attachment_mime,
+              a.duration_ms AS attachment_duration_ms,
+              rep.body AS reply_body,
+              rep.deleted_at AS reply_deleted_at,
+              ru.name AS reply_sender,
+              (SELECT count(*) FROM members rr WHERE rr.conversation_id = x.conversation_id AND rr.user_id <> x.sender_id AND rr.last_delivered >= x.seq) AS delivered_count,
+              (SELECT count(*) FROM members rr WHERE rr.conversation_id = x.conversation_id AND rr.user_id <> x.sender_id AND rr.last_read >= x.seq) AS read_count
+            FROM messages x
+            JOIN users u ON u.id = x.sender_id
+            LEFT JOIN attachments a ON a.message_id = x.id
+            LEFT JOIN messages rep ON rep.id = x.reply_to_id
+            LEFT JOIN users ru ON ru.id = rep.sender_id
+            WHERE x.conversation_id = ?`;
+
+          let rows;
+          let hasMore = false;
+          if (after) {
+            rows = all(baseSql + ' AND x.seq > ? ORDER BY x.seq ASC LIMIT ?', cid, after, lim + 1);
+            if (rows.length > lim) {
+              hasMore = true;
+              rows = rows.slice(0, lim);
+            }
+          } else if (before) {
+            rows = all(
+              baseSql + ' AND x.seq < ? ORDER BY x.seq DESC LIMIT ?',
+              cid,
+              before,
+              lim + 1
+            );
+            if (rows.length > lim) {
+              hasMore = true;
+              rows = rows.slice(0, lim);
+            }
+            rows.reverse();
+          } else {
+            rows = all(baseSql + ' ORDER BY x.seq DESC LIMIT ?', cid, lim + 1);
+            if (rows.length > lim) {
+              hasMore = true;
+              rows = rows.slice(0, lim);
+            }
+            rows.reverse();
+          }
+          return out(rows, 200, { 'X-Has-More': hasMore ? 'true' : 'false' });
+        }
+
+        if (m === 'POST' && action === 'messages') {
+          const b = await readJson(req);
+          const replyToId = b.reply_to_id ? str(b.reply_to_id, 80) : null;
+          const { message: msg, created } = insertMessage(
+            u,
+            cid,
+            str(b.body, MAX_MESSAGE_CHARS),
+            str(b.client_id, 100),
+            { kind: 'text', replyToId }
+          );
+          if (created) notifyChange(cid);
+          return out(msg, 201);
+        }
+
+        if (m === 'POST' && action === 'delivered') {
+          const b = await readJson(req);
+          const seq = Number(b.seq);
+          const maxSeq = get('SELECT max(seq) AS n FROM messages WHERE conversation_id = ?', cid).n || 0;
+          if (!Number.isSafeInteger(seq) || seq < 0 || seq > maxSeq) {
+            fail(400, 'Sequência inválida');
+          }
+          const now = Date.now();
+          const changed = transaction(db, () => {
+            run(
+              `INSERT INTO device_receipts(conversation_id, device_id, user_id, last_delivered, last_read, updated_at)
+               VALUES(?,?,?,?,0,?)
+               ON CONFLICT(conversation_id, device_id) DO UPDATE SET
+                 last_delivered = MAX(device_receipts.last_delivered, excluded.last_delivered),
+                 updated_at = excluded.updated_at`,
+              cid,
+              u.device_id,
+              u.id,
+              seq,
+              now
+            );
+            return run(
+              'UPDATE members SET last_delivered = ? WHERE conversation_id = ? AND user_id = ? AND last_delivered < ?',
+              seq,
+              cid,
+              u.id,
+              seq
+            );
+          });
+          if (changed.changes) {
+            broadcast(memberIds(cid), { type: 'delivered', conversation: cid, seq });
+          }
+          return out({ ok: true });
+        }
+
+        if (m === 'POST' && action === 'read') {
+          const b = await readJson(req);
+          const seq = Number(b.seq);
+          const maxSeq = get('SELECT max(seq) AS n FROM messages WHERE conversation_id = ?', cid).n || 0;
+          if (!Number.isSafeInteger(seq) || seq < 0 || seq > maxSeq) {
+            fail(400, 'Sequência inválida');
+          }
+          const now = Date.now();
+          const changed = transaction(db, () => {
+            run(
+              `INSERT INTO device_receipts(conversation_id, device_id, user_id, last_delivered, last_read, updated_at)
+               VALUES(?,?,?,?,?,?)
+               ON CONFLICT(conversation_id, device_id) DO UPDATE SET
+                 last_delivered = MAX(device_receipts.last_delivered, excluded.last_delivered),
+                 last_read = MAX(device_receipts.last_read, excluded.last_read),
+                 updated_at = excluded.updated_at`,
+              cid,
+              u.device_id,
+              u.id,
+              seq,
+              seq,
+              now
+            );
+            return run(
+              'UPDATE members SET last_read = MAX(last_read, ?), last_delivered = MAX(last_delivered, ?) WHERE conversation_id = ? AND user_id = ? AND last_read < ?',
+              seq,
+              seq,
+              cid,
+              u.id,
+              seq
+            );
+          });
+          if (changed.changes) {
+            broadcast(memberIds(cid), { type: 'read', conversation: cid, seq });
+          }
+          return out({ ok: true });
+        }
+
+        if (m === 'POST' && action === 'upload') {
+          const name = str(url.searchParams.get('name'), 180).replace(/[\x00-\x1f\x7f/\\]/g, '_');
+          const clientId = str(url.searchParams.get('client_id'), 100);
+          const requestedKind = url.searchParams.get('kind') === 'audio' ? 'audio' : 'file';
+          const rawDuration = url.searchParams.get('duration_ms');
+          const durationMs =
+            rawDuration !== null && /^\d+$/.test(rawDuration)
+              ? Math.min(3_600_000, Number(rawDuration))
+              : null;
+
+          if (!/\.(pdf|png|jpe?g|webp|gif|txt|csv|ogg|mp3|webm|mp4)$/i.test(name)) {
+            fail(415, 'Tipo de arquivo não permitido');
+          }
+
+          const data = await readRaw(req, MAX_UPLOAD_BYTES);
+          if (!data.length) fail(400, 'Arquivo vazio');
+
+          const freshUser = must(req);
+          getMember(freshUser, cid);
+
+          const ext = name.split('.').pop().toLowerCase();
+          const declaredMime =
+            requestedKind === 'audio' && ext === 'webm' ? 'audio/webm' : MIME_BY_EXT[ext];
+
+          const inspection = inspectMagicBytes(data, declaredMime);
+          if (!inspection.allowed) {
+            audit(freshUser.org_id, freshUser.id, 'attachment.rejected', inspection.reason || 'mime');
+            fail(415, 'Conteúdo não corresponde ao tipo permitido');
+          }
+
+          const scan = scanAttachment(data, inspection.detectedMime, env);
+          if (!scan.clean) {
+            audit(freshUser.org_id, freshUser.id, 'attachment.blocked', scan.reason || scan.status);
+            fail(422, 'Arquivo bloqueado pela verificação de segurança');
+          }
+
+          const existing = get(
+            'SELECT * FROM messages WHERE sender_id = ? AND client_id = ?',
+            freshUser.id,
+            clientId
+          );
+          if (existing) {
+            if (existing.conversation_id !== cid) fail(409, 'Identificador repetido');
+            return out(existing);
+          }
+
+          const quotas = getOrgQuotas(freshUser.org_id);
+          if (quotas.used_bytes + data.length > quotas.quota_bytes) {
+            fail(413, 'Cota de armazenamento da organização atingida');
+          }
+
+          const aid = id();
+          const filePath = join(files, aid);
+          writeFileSync(filePath, data, { flag: 'wx', mode: 0o600 });
+
+          let result;
+          try {
+            result = insertMessage(freshUser, cid, '', clientId, {
+              kind: requestedKind,
+              attachment: {
+                id: aid,
+                name,
+                size: data.length,
+                mime: inspection.detectedMime,
+                scanStatus: scan.status,
+                sha256: sha256Hex(data),
+                durationMs
+              }
+            });
+          } catch (err) {
+            try {
+              unlinkSync(filePath);
+            } catch {
+              // Ignore cleanup failure
+            }
+            throw err;
+          }
+
+          if (!result.created) {
+            try {
+              unlinkSync(filePath);
+            } catch {
+              // Ignore cleanup failure
+            }
+            return out(result.message, 200);
+          }
+
+          notifyChange(cid);
+          return out(result.message, 201);
+        }
+
+        if (m === 'POST' && action === 'meet') {
+          const inviteUrl = meetInvite(env);
+          const roomId = new URL(inviteUrl).searchParams.get('room');
+          audit(u.org_id, u.id, 'integration.meet_invite', cid);
+          return out({
+            url: inviteUrl,
+            room_id: roomId,
+            warning:
+              'Link externo do Maia Meet; o acesso à sala depende do Maia Meet e não autentica via Work.'
+          });
+        }
+      }
+
+      // Private attachment download (missing file returns 404, never 500)
+      if (m === 'GET' && /^\/api\/attachments\/[a-f0-9-]+$/.test(p)) {
+        const aid = p.split('/').pop();
+        const a = get(
+          'SELECT a.*, x.conversation_id FROM attachments a JOIN messages x ON x.id = a.message_id WHERE a.id = ?',
+          aid
+        );
+        if (!a) fail(404, 'Arquivo não encontrado');
+        getMember(u, a.conversation_id);
+        const filePath = join(files, aid);
+        let st;
+        try {
+          st = statSync(filePath);
+        } catch {
+          fail(404, 'Arquivo não encontrado');
+        }
+        if (!st.isFile()) fail(404, 'Arquivo não encontrado');
+        res.writeHead(200, {
+          'Content-Type': 'application/octet-stream',
+          'Content-Length': st.size,
+          'Content-Disposition':
+            "attachment; filename*=UTF-8''" +
+            encodeURIComponent(a.name).replace(/['()*]/g, (ch) => '%' + ch.charCodeAt(0).toString(16))
+        });
+        const stream = createReadStream(filePath);
+        stream.on('error', () => {
+          if (!res.headersSent) out({ error: 'Arquivo não encontrado' }, 404);
+          else res.destroy();
+        });
+        return stream.pipe(res);
+      }
+
+      // Maia Remote direct URL handoff
+      if (m === 'POST' && p === '/api/integrations/remote') {
+        const b = await readJson(req);
+        const digits = normalizeRemoteAddress(b.address);
+        const inviteUrl = remoteInvite(env, b.address);
+        audit(u.org_id, u.id, 'integration.remote_request', digits || 'invalid');
+        return out({
+          url: inviteUrl,
+          address: digits,
+          warning:
+            'A sessão depende de aprovação explícita no dispositivo destino no Maia Remote. O Maia ID do Work não é o endereço do computador.'
+        });
+      }
+
+      // Private per-user Maia Chat history
+      if (m === 'GET' && p === '/api/integrations/chat/history') {
+        return out(
+          all(
+            'SELECT id, prompt, answer, created FROM ai_history WHERE user_id = ? AND org_id = ? ORDER BY created DESC LIMIT 30',
+            u.id,
+            u.org_id
+          )
+        );
+      }
+
+      if (m === 'DELETE' && p === '/api/integrations/chat/history') {
+        run('DELETE FROM ai_history WHERE user_id = ? AND org_id = ?', u.id, u.org_id);
+        audit(u.org_id, u.id, 'integration.chat_history_cleared', u.id);
+        return out({ ok: true });
+      }
+
+      // Maia Chat non-streaming
+      if (m === 'POST' && p === '/api/integrations/chat') {
+        const b = await readJson(req);
+        const prompt = str(b.prompt, MAX_MESSAGE_CHARS);
+        const saveHistory = b.save_history !== false;
+        if (aiBusy.has(u.id)) fail(429, 'Aguarde a resposta anterior');
+        aiBusy.add(u.id);
+        try {
+          const answer = await askMaia(env, prompt);
+          if (saveHistory && answer) {
+            run(
+              'INSERT INTO ai_history(id, org_id, user_id, prompt, answer, created) VALUES(?,?,?,?,?,?)',
+              id(),
+              u.org_id,
+              u.id,
+              prompt,
+              answer,
+              Date.now()
+            );
+          }
+          audit(u.org_id, u.id, 'integration.chat', 'single');
+          return out({ answer });
+        } finally {
+          aiBusy.delete(u.id);
+        }
+      }
+
+      // Maia Chat SSE streaming
+      if (m === 'POST' && p === '/api/integrations/chat/stream') {
+        const b = await readJson(req);
+        const prompt = str(b.prompt, MAX_MESSAGE_CHARS);
+        const saveHistory = b.save_history !== false;
+        if (!env.CHAT_URL || !env.CHAT_MODEL || !env.CHAT_TOKEN) {
+          fail(503, 'Maia Chat exige modelo e credencial');
+        }
+        if (aiBusy.has(u.id)) fail(429, 'Aguarde a resposta anterior');
+        aiBusy.add(u.id);
+
+        const controller = new AbortController();
+        res.on('close', () => {
+          if (!res.writableEnded) controller.abort();
+        });
+
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache, no-transform',
+          Connection: 'keep-alive',
+          'X-Accel-Buffering': 'no'
+        });
+
+        try {
+          const fullAnswer = await streamMaia(env, prompt, {
+            signal: controller.signal,
+            onDelta(delta) {
+              if (!res.writableEnded) {
+                res.write(`data: ${JSON.stringify({ delta })}\n\n`);
+              }
+            }
+          });
+          if (saveHistory && fullAnswer) {
+            run(
+              'INSERT INTO ai_history(id, org_id, user_id, prompt, answer, created) VALUES(?,?,?,?,?,?)',
+              id(),
+              u.org_id,
+              u.id,
+              prompt,
+              fullAnswer,
+              Date.now()
+            );
+          }
+          audit(u.org_id, u.id, 'integration.chat', 'stream');
+          if (!res.writableEnded) {
+            res.write('data: [DONE]\n\n');
+            res.end();
+          }
+        } catch (err) {
+          if (!controller.signal.aborted && !res.writableEnded) {
+            res.write(
+              `data: ${JSON.stringify({ error: err.status ? err.message : 'Maia Chat indisponível' })}\n\n`
+            );
+            res.write('data: [DONE]\n\n');
+            res.end();
+          }
+        } finally {
+          aiBusy.delete(u.id);
+        }
+        return;
+      }
+
+      // Maia RAG explicitly disabled until per-document ACL enforcement is tested
+      if (p === '/api/integrations/rag') {
+        assertRagDisabled();
+      }
+
+      fail(404, 'Não encontrado');
+    } catch (e) {
+      if (!res.headersSent) {
+        const headers = e.retryAfter ? { 'Retry-After': String(e.retryAfter) } : {};
+        out({ error: e.status ? e.message : 'Erro interno' }, e.status || 500, headers);
+      } else {
+        res.destroy();
+      }
+      if (!e.status) console.error('Internal error:', e.code || e.name);
+    }
+  });
+
+  server.requestTimeout = 35_000;
+  server.headersTimeout = 10_000;
+
+  server.on('upgrade', (req, socket, head) => {
+    const u = auth(req);
+    if (
+      req.url !== '/ws' ||
+      req.headers.origin !== origin ||
+      !u ||
+      u.device_locked_at ||
+      peers.size >= 500
+    ) {
+      socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+      return;
+    }
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      const peer = { req, user: u, alive: true };
+      peers.set(ws, peer);
+      ws.on('pong', () => {
+        peer.alive = true;
+      });
+      ws.on('message', () => ws.close(1008, 'Receive-only'));
+      ws.on('error', () => ws.terminate());
+      ws.on('close', () => {
+        peers.delete(ws);
+        if (!closing) broadcast(orgUserIds(u.org_id), { type: 'presence' });
+      });
+      ws.send(JSON.stringify({ type: 'ready' }));
+      broadcast(orgUserIds(u.org_id), { type: 'presence' });
+    });
+  });
+
+  server.on('close', () => {
+    closing = true;
+    clearInterval(rateTimer);
+    for (const t of callTimers.values()) clearTimeout(t);
+    callTimers.clear();
+    for (const ws of peers.keys()) ws.terminate();
+    peers.clear();
+    wss.close();
+    db.close();
+  });
+
+  return { server, db, origin };
 }
-if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href){const {server}=createApp();server.listen(Number(process.env.PORT||3085),process.env.HOST||'127.0.0.1',()=>console.log('Maia Work listening'));for(const sig of ['SIGINT','SIGTERM'])process.on(sig,()=>server.close(()=>process.exit(0)))}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  const { server } = createApp();
+  server.listen(Number(process.env.PORT || 3085), process.env.HOST || '127.0.0.1', () => {
+    console.log('Maia Work listening');
+  });
+  for (const sig of ['SIGINT', 'SIGTERM']) {
+    process.on(sig, () => server.close(() => process.exit(0)));
+  }
+}

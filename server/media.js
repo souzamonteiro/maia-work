@@ -1,4 +1,7 @@
 // Adapted from Maia Connect packages/media/src/mime.ts (Apache-2.0).
+import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+
 export const ALLOWED_MEDIA_MIMES = new Set([
   'application/pdf',
   'image/png',
@@ -7,17 +10,24 @@ export const ALLOWED_MEDIA_MIMES = new Set([
   'image/gif',
   'audio/ogg',
   'audio/mpeg',
+  'audio/webm',
   'video/webm',
   'video/mp4',
   'text/plain'
 ]);
+
+// Standard harmless antivirus test string (EICAR) to verify scanner pipeline in tests.
+const EICAR_SIGNATURE = Buffer.from(
+  'X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*',
+  'ascii'
+);
 
 /**
  * Inspects raw magic bytes rather than trusting declared Content-Type or filename extensions (T10).
  * Explicitly rejects executables (ELF, PE/MZ, Mach-O), scripts, HTML, and SVG.
  */
 export function inspectMagicBytes(buf, declaredMime) {
-  if (buf.length === 0) {
+  if (!Buffer.isBuffer(buf) || buf.length === 0) {
     return { detectedMime: null, allowed: false, reason: 'EMPTY_FILE' };
   }
 
@@ -90,17 +100,20 @@ export function inspectMagicBytes(buf, declaredMime) {
   else if (buf.length >= 8 && buf.subarray(4, 8).toString('ascii') === 'ftyp') {
     detectedMime = 'video/mp4';
   }
-  // EBML header (WebM container; not a full codec validation).
-  else if (buf.length >= 4 && buf.subarray(0,4).equals(Buffer.from([0x1a,0x45,0xdf,0xa3]))) { detectedMime = 'video/webm'; }
+  // EBML header (WebM container used by both video/webm and audio/webm voice recordings).
+  else if (buf.length >= 4 && buf.subarray(0, 4).equals(Buffer.from([0x1a, 0x45, 0xdf, 0xa3]))) {
+    detectedMime = declaredMime === 'audio/webm' ? 'audio/webm' : 'video/webm';
+  }
   // Plain text (strictly printable UTF-8 without HTML/SVG/shebang active payloads)
   else if (isSafePlainText(buf)) {
-    const head = buf.subarray(0, Math.min(buf.length, 512)).toString('utf8').trimStart().toLowerCase();
+    const head = buf.subarray(0, Math.min(buf.length, 1024)).toString('utf8').trimStart().toLowerCase();
     if (
       head.startsWith('#!') ||
       head.includes('<html') ||
       head.includes('<!doctype html') ||
       head.includes('<script') ||
-      head.includes('<svg')
+      head.includes('<svg') ||
+      head.includes('<?xml')
     ) {
       return { detectedMime: 'text/html', allowed: false, reason: 'ACTIVE_SCRIPT_OR_HTML_BLOCKED' };
     }
@@ -116,7 +129,9 @@ export function inspectMagicBytes(buf, declaredMime) {
     const equivalent =
       normalizedDeclared === detectedMime ||
       (normalizedDeclared === 'image/jpg' && detectedMime === 'image/jpeg') ||
-      (normalizedDeclared === 'text/csv' && detectedMime === 'text/plain');
+      (normalizedDeclared === 'text/csv' && detectedMime === 'text/plain') ||
+      (normalizedDeclared === 'audio/webm' && detectedMime === 'video/webm') ||
+      (normalizedDeclared === 'video/webm' && detectedMime === 'audio/webm');
     if (normalizedDeclared && !equivalent) {
       return {
         detectedMime,
@@ -130,11 +145,65 @@ export function inspectMagicBytes(buf, declaredMime) {
 }
 
 function isSafePlainText(buf) {
-  let sample = buf;
-  try { new TextDecoder('utf-8', {fatal:true}).decode(buf); } catch { return false; }
-  for (const byte of sample) {
+  try {
+    new TextDecoder('utf-8', { fatal: true }).decode(buf);
+  } catch {
+    return false;
+  }
+  for (const byte of buf) {
     if (byte === 0) return false;
     if (byte < 0x09 || (byte > 0x0d && byte < 0x20)) return false;
   }
   return true;
+}
+
+export function sha256Hex(buf) {
+  return createHash('sha256').update(buf).digest('hex');
+}
+
+/**
+ * Attachment security scanner:
+ * 1. Built-in heuristic checks (EICAR test string, active JS/OpenAction inside PDFs).
+ * 2. Optional external antivirus command via SCANNER_CMD (no shell interpolation).
+ *    Exit code 0 = clean, exit code 1 = infected, other error respects SCANNER_FAIL_CLOSED=1.
+ */
+export function scanAttachment(buf, detectedMime, env = process.env) {
+  if (buf.includes(EICAR_SIGNATURE)) {
+    return { clean: false, status: 'infected', reason: 'EICAR_TEST_SIGNATURE' };
+  }
+
+  if (detectedMime === 'application/pdf') {
+    const sample = buf.toString('latin1');
+    if (/\/(?:JavaScript|JS|Launch|OpenAction|AA)\b/.test(sample)) {
+      return { clean: false, status: 'blocked_active_pdf', reason: 'PDF_ACTIVE_ACTION_BLOCKED' };
+    }
+  }
+
+  const cmd = (env.SCANNER_CMD || '').trim();
+  if (!cmd) {
+    return { clean: true, status: 'heuristic_clean', reason: null };
+  }
+
+  const parts = cmd.split(/\s+/).filter(Boolean);
+  const bin = parts[0];
+  const args = parts.slice(1);
+  const timeout = Math.max(1000, Number(env.SCANNER_TIMEOUT_MS) || 15000);
+  const failClosed = env.SCANNER_FAIL_CLOSED === '1';
+
+  try {
+    execFileSync(bin, args, {
+      input: buf,
+      timeout,
+      stdio: ['pipe', 'pipe', 'pipe']
+    });
+    return { clean: true, status: 'scanner_clean', reason: null };
+  } catch (err) {
+    if (err && err.status === 1) {
+      return { clean: false, status: 'infected', reason: 'EXTERNAL_SCANNER_MATCH' };
+    }
+    if (failClosed) {
+      return { clean: false, status: 'scanner_error', reason: 'EXTERNAL_SCANNER_UNAVAILABLE' };
+    }
+    return { clean: true, status: 'scanner_skipped_error', reason: null };
+  }
 }
