@@ -1,20 +1,24 @@
 [Unit]
-Description=Maia Work collaboration pilot
-After=network.target
+Description=Maia Work internal communication server
+After=network-online.target
+Wants=network-online.target
+
 [Service]
 Type=simple
-User=maia-work
-Group=maia-work
-WorkingDirectory=/opt/maia-work
-EnvironmentFile=/etc/maia-work.env
-ExecStart=/usr/bin/node /opt/maia-work/server/index.js
+User=maia
+Group=maia
+WorkingDirectory=/opt/maia-work/current
+Environment=NODE_ENV=production
+EnvironmentFile=/etc/maia-work/work.env
+ExecStart=/usr/local/lib/maia-work-node/node /opt/maia-work/current/server/index.js
 Restart=on-failure
+RestartSec=2
 UMask=0077
-StateDirectory=maia-work
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
 ReadWritePaths=/var/lib/maia-work
+
 [Install]
 WantedBy=multi-user.target

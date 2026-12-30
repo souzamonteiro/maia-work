@@ -1,35 +1,68 @@
 # Linux deployment / Maia Edge
-Template only; no system or upstream changed. Use a dedicated non-root account. Install Node 24 at `/usr/bin/node` or edit the unit. Copy source (not `node_modules`), run `npm ci --omit=dev` in `/opt/maia-work`. Set ownership of code to `root`/read-only to service and create service state dir readable only by service. Set `/etc/maia-work.env` mode `0600`, replacing hostname and paths. Use systemd `StateDirectory` and bootstrap using explicit environment before starting.
 
-Example as administrator, after confirming paths:
+Maia Work supports the standard **Maia Edge** topology:
+`Browser -> VPS Nginx (work.maiaplatform.org:443 HTTPS/WSS/SSE) -> WireGuard VPN -> On-prem host (10.77.0.2:3085)`
+
+## 1. Install on the on-premises host (`10.77.0.2`)
+
+Run from the `maia-work` repository root:
 ```sh
-sudo useradd --system --home /var/lib/maia-work --shell /usr/sbin/nologin maia-work
-sudo install -d -m 0700 -o maia-work -g maia-work /var/lib/maia-work
-sudo install -m 0600 deploy/production.env.example /etc/maia-work.env
-# Edit env, configure optional SCANNER_CMD (e.g. clamdscan --no-summary -), install TLS certs and test nginx config.
-sudo -u maia-work env DB_PATH=/var/lib/maia-work/work.sqlite node server/migrate.js
-sudo -u maia-work env DB_PATH=/var/lib/maia-work/work.sqlite node server/bootstrap.js "EcoSystem" "Admin" admin@example.com
-sudo install -m 0644 deploy/systemd/maia-work.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now maia-work
+sudo bash deploy/install.sh \
+  --domain work.maiaplatform.org \
+  --host 10.77.0.2 \
+  --port 3085 \
+  --meet-url https://meet.maiaplatform.org/ \
+  --remote-url https://remote.maiaplatform.org/
+```
+What `deploy/install.sh` does:
+- Detects **Node.js 24** (if Node 24 lives inside `/home/*/.nvm`, installs a clean root-owned copy at `/usr/local/lib/maia-work-node/node` so systemd keeps `ProtectHome=true`).
+- Installs a timestamped release under `/opt/maia-work/releases/` and switches `/opt/maia-work/current` (read-only to the `maia` service user).
+- Creates `/etc/maia-work/work.env` (`0640`, `root:maia`) if missing — **preserves existing config on upgrades**.
+- Creates `/var/lib/maia-work` (`0700`, `maia:maia`), runs versioned SQLite migrations (`server/migrate.js`), installs and starts `maia-work.service`, and verifies `GET http://10.77.0.2:3085/api/health`.
+
+Bootstrap the first administrator (prints a single-use 15-minute activation code):
+```sh
+sudo -u maia env DB_PATH=/var/lib/maia-work/work.sqlite \
+  /usr/local/lib/maia-work-node/node /opt/maia-work/current/server/bootstrap.js \
+  "EcoSystem" "Administrador" admin@maiaplatform.org
 ```
 
-Install nginx template after adapting host/cert and checking `nginx -t`, then reload. Confirm active service and `GET /api/health`, login, WSS, HTTPS secure cookie, and SSE streaming (Nginx should disable proxy buffering on `/api/integrations/chat/stream` — the app sends `X-Accel-Buffering: no`). Do not deploy sample domain as-is.
+## 2. Configure the VPS gateway (`10.77.0.1`)
 
-## Migrations and rollback
-- Schema migrations run automatically via `PRAGMA user_version` (`server/migrations.js`) on startup or manually with `npm run migrate`.
-- Always stop the service and create a verified backup with `deploy/scripts/backup.sh` before upgrading to a new schema version.
-- Rollback procedure: stop `maia-work`, restore the pre-upgrade archive with `deploy/scripts/restore.sh` to a fresh directory, verify output (`Restore verified OK`), swap directories, and restart the prior application release.
-
-## Scheduled retention cleanup
-Organizations with `retention_days > 0` can run periodic cleanup via systemd timer or cron:
+Ensure DNS `A`/`AAAA` for `work.maiaplatform.org` points to the VPS, then copy `deploy/install-vps.sh` to the VPS and run:
 ```sh
-sudo -u maia-work env DB_PATH=/var/lib/maia-work/work.sqlite FILES_PATH=/var/lib/maia-work/files node server/retention.js --dry-run
-sudo -u maia-work env DB_PATH=/var/lib/maia-work/work.sqlite FILES_PATH=/var/lib/maia-work/files node server/retention.js
+sudo bash install-vps.sh \
+  --domain work.maiaplatform.org \
+  --upstream 10.77.0.2:3085 \
+  --email admin@maiaplatform.org
 ```
+What `deploy/install-vps.sh` does:
+- Verifies `http://10.77.0.2:3085/api/health` over WireGuard before changing Nginx.
+- Adds `/etc/nginx/conf.d/maia-work-edge.conf` with per-client IP rate limiting on `/api/activate` and WebSocket upgrade map.
+- Issues/renews Let's Encrypt TLS certificate via Certbot webroot (`/var/www/certbot`).
+- Configures `/etc/nginx/sites-available/work.maiaplatform.org.conf` with `client_max_body_size 11m`, HSTS, `/ws` WebSocket proxying, unbuffered SSE for `/api/integrations/chat/stream`, and verifies `https://work.maiaplatform.org/api/health`.
 
-## Maia Edge
-Public VPS terminates TLS or forwards to company ingress. If VPS proxies to on-prem WireGuard IP, change `proxy_pass` to actual assigned private IP and service `HOST` to that interface; restrict firewall to authorized peer; never expose port on WAN. `PUBLIC_ORIGIN` remains exact public HTTPS origin. Preserve path, `Host`, `Origin`, WS `Upgrade`. Local availability without WAN needs local DNS and valid TLS endpoint, not simply WireGuard. No real network values assumed.
+Both scripts support `--dry-run` to preview actions safely before applying.
 
-## Backup / restore
-Stop service first during scheduled window; verify no writer. Run `deploy/scripts/backup.sh` with explicit data directory and new archive destination (checkpoints WAL and verifies `PRAGMA integrity_check` before archiving). Copy encrypted backup offsite. Restore to an empty separate directory first using `deploy/scripts/restore.sh` (verifies `PRAGMA integrity_check` and confirms every attachment row matches a file on disk), activate a test account, then perform planned cutover. Backups contain confidential messages and auth digests. Do not upload to unapproved storage.
+## 3. Optional integrations & antivirus scanner
+Edit `/etc/maia-work/work.env` and run `sudo systemctl restart maia-work`:
+- `MEET_URL=https://meet.maiaplatform.org/`
+- `REMOTE_URL=https://remote.maiaplatform.org/`
+- `CHAT_URL=http://127.0.0.1:3000`, `CHAT_MODEL=...`, `CHAT_TOKEN=...`
+- `SCANNER_CMD=clamdscan --no-summary -` and `SCANNER_FAIL_CLOSED=1` (if ClamAV is installed)
+
+## 4. Migrations, retention, and backup / restore
+- **Migrations**: run automatically during `deploy/install.sh` or manually via `server/migrate.js`.
+- **Retention cleanup** (for orgs with `retention_days > 0`):
+  ```sh
+  sudo -u maia env DB_PATH=/var/lib/maia-work/work.sqlite FILES_PATH=/var/lib/maia-work/files \
+    /usr/local/lib/maia-work-node/node /opt/maia-work/current/server/retention.js --dry-run
+  ```
+- **Backup / restore**:
+  ```sh
+  sudo systemctl stop maia-work
+  sudo bash /opt/maia-work/current/deploy/scripts/backup.sh /var/lib/maia-work /var/backups/maia-work-$(date +%Y%m%d).tar.gz
+  sudo systemctl start maia-work
+  # Verify restore into an empty directory:
+  sudo bash /opt/maia-work/current/deploy/scripts/restore.sh /var/backups/maia-work-$(date +%Y%m%d).tar.gz /tmp/maia-work-restore-test
+  ```
