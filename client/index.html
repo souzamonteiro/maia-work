@@ -1,3 +1,155 @@
-<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#18334b"><title>Maia Work</title><link rel="manifest" href="/manifest.webmanifest"><link rel="icon" href="/icon-192.png"><link rel="stylesheet" href="/style.css"><script src="/app.js" type="module"></script></head><body>
-<section id="activation" class="activation" hidden><span class="brand">MAIA / WORK</span><h1>Ative seu dispositivo</h1><p>Solicite um código ao administrador da empresa.</p><form id="activate"><label>Código de ativação<input name="code" required autocomplete="off"></label><label>Nome do dispositivo<input name="label" value="Meu navegador" required maxlength="80"></label><button>Ativar</button></form><p class="status" id="activationStatus"></p></section>
-<main id="workspace" hidden><aside><header><div class="brand">MAIA / WORK <small id="org"></small></div><button id="settings" title="Configurações">⚙</button></header><div class="profile"><strong id="me"></strong><small id="address"></small><span id="connection">Conectando…</span></div><div class="actions"><button id="contacts">Contatos</button><button id="newGroup">+ Grupo</button></div><input id="filter" placeholder="Buscar conversas" aria-label="Buscar conversas"><div id="conversations"></div><button id="ai" class="assistant" hidden>✦ Maia IA</button></aside><section id="chat"><header><button id="back" aria-label="Voltar">←</button><div><h2 id="title">Comunicação interna</h2><small id="subtitle">Selecione uma conversa</small></div><div class="spacer"></div><button id="meet" hidden>Reunião</button><button id="remote" hidden>Suporte</button></header><div id="messages" aria-live="polite"><div class="empty">Suas conversas aparecem aqui.</div></div><form id="composer" hidden><label class="file-button" title="Anexar arquivo">📎<input id="file" type="file" hidden></label><textarea id="body" rows="1" placeholder="Escreva uma mensagem" aria-label="Mensagem" maxlength="8000"></textarea><button type="submit">Enviar</button></form><p id="status" class="status"></p></section></main><dialog id="dialog"><header><h2 id="dialogTitle"></h2><button id="close">Fechar</button></header><div id="dialogBody"></div></dialog></body></html>
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#18334b">
+  <title>Maia Work</title>
+  <script src="/theme.js"></script>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icon-192.png">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" type="module"></script>
+</head>
+<body>
+  <section id="activation" class="auth-card" hidden aria-labelledby="activationHeading">
+    <span class="brand">MAIA / WORK</span>
+    <h1 id="activationHeading">Ative seu dispositivo</h1>
+    <p class="muted">Solicite um código de ativação ao administrador da empresa. O código expira em 15 minutos e funciona apenas uma vez.</p>
+    <form id="activate" class="stack">
+      <label class="field">
+        <span>Código de ativação</span>
+        <input name="code" required autocomplete="off" spellcheck="false" placeholder="Cole o código fornecido">
+      </label>
+      <label class="field">
+        <span>Nome deste dispositivo</span>
+        <input name="label" value="Meu navegador" required maxlength="80" placeholder="Ex.: PC Recepção ou Celular">
+      </label>
+      <button type="submit" class="btn-primary">Ativar dispositivo</button>
+    </form>
+    <p class="status" id="activationStatus" role="alert"></p>
+  </section>
+
+  <section id="lockScreen" class="auth-card" hidden aria-labelledby="lockHeading">
+    <span class="brand">MAIA / WORK</span>
+    <h1 id="lockHeading">Sessão bloqueada</h1>
+    <p id="lockSubtitle" class="muted">Este dispositivo foi bloqueado para proteger suas conversas em computador compartilhado.</p>
+    <form id="unlockForm" class="stack">
+      <label id="unlockPinWrap" class="field">
+        <span>PIN de desbloqueio</span>
+        <input id="unlockPin" name="pin" type="password" autocomplete="off" maxlength="12" placeholder="Digite seu PIN">
+      </label>
+      <button type="submit" class="btn-primary">Desbloquear</button>
+    </form>
+    <div class="row-actions">
+      <button id="lockLogout" type="button" class="btn-danger-ghost">Sair deste dispositivo</button>
+    </div>
+    <p class="status" id="lockStatus" role="alert"></p>
+  </section>
+
+  <div id="callBanner" class="call-banner" hidden role="region" aria-live="assertive" aria-label="Chamada ativa"></div>
+
+  <main id="workspace" hidden>
+    <aside aria-label="Conversas e navegação">
+      <header class="sidebar-header">
+        <div class="brand">
+          MAIA / WORK
+          <small id="org"></small>
+        </div>
+        <div class="header-tools">
+          <button id="themeToggle" type="button" class="icon-btn" title="Alternar tema claro/escuro" aria-label="Alternar tema claro/escuro">◐</button>
+          <button id="lockBtn" type="button" class="icon-btn" title="Bloquear tela (PC compartilhado)" aria-label="Bloquear tela">🔒</button>
+          <button id="settings" type="button" class="icon-btn" title="Configurações" aria-label="Configurações">⚙</button>
+        </div>
+      </header>
+
+      <div class="profile">
+        <div class="profile-row">
+          <strong id="me"></strong>
+          <span id="connection" class="conn-pill">Conectando…</span>
+        </div>
+        <div class="profile-row">
+          <button id="address" type="button" class="link-subtle" title="Copiar seu Maia ID"></button>
+        </div>
+      </div>
+
+      <div class="actions">
+        <button id="contacts" type="button">Contatos</button>
+        <button id="newGroup" type="button">+ Grupo</button>
+        <button id="globalSearch" type="button" title="Buscar mensagens">Buscar</button>
+      </div>
+
+      <div class="filter-wrap">
+        <input id="filter" type="search" placeholder="Filtrar conversas" aria-label="Filtrar conversas">
+      </div>
+
+      <div id="conversations" role="list" aria-label="Lista de conversas"></div>
+
+      <button id="ai" type="button" class="assistant" hidden>✦ Maia IA</button>
+    </aside>
+
+    <section id="chat" aria-label="Área da conversa">
+      <header class="chat-header">
+        <button id="back" type="button" class="icon-btn" aria-label="Voltar para conversas">←</button>
+        <div class="chat-meta">
+          <h2 id="title">Comunicação interna</h2>
+          <small id="subtitle">Selecione uma conversa ou inicie um contato</small>
+        </div>
+        <div class="spacer"></div>
+        <div class="chat-tools">
+          <button id="groupManage" type="button" hidden>Grupo</button>
+          <button id="chatSearch" type="button" hidden>Buscar</button>
+          <button id="meet" type="button" hidden>Reunião</button>
+          <button id="remote" type="button" hidden>Suporte</button>
+        </div>
+      </header>
+
+      <div id="remoteBanner" class="remote-banner" hidden role="region" aria-live="polite"></div>
+      <div id="dropOverlay" class="drop-overlay" hidden>Solte o arquivo aqui para enviar (máx. 10 MiB)</div>
+
+      <div id="messages" aria-live="polite">
+        <div class="empty">Suas conversas corporativas aparecem aqui.</div>
+      </div>
+
+      <div id="typingIndicator" class="typing-indicator" hidden aria-live="polite"></div>
+
+      <div id="replyBar" class="reply-bar" hidden>
+        <div class="reply-bar-text">
+          <strong id="replyBarLabel"></strong>
+          <small id="replyBarExcerpt"></small>
+        </div>
+        <button id="replyCancel" type="button" class="icon-btn" aria-label="Cancelar resposta ou edição">✕</button>
+      </div>
+
+      <div id="recordBar" class="record-bar" hidden>
+        <span class="rec-dot" aria-hidden="true"></span>
+        <span id="recordTimer">Gravando áudio… 00:00</span>
+        <div class="spacer"></div>
+        <button id="recordCancel" type="button" class="btn-ghost">Cancelar</button>
+        <button id="recordStop" type="button" class="btn-primary">Enviar áudio</button>
+      </div>
+
+      <form id="composer" hidden>
+        <label class="icon-btn file-button" title="Anexar arquivo (até 10 MiB)">
+          <span aria-hidden="true">📎</span>
+          <span class="sr-only">Anexar arquivo</span>
+          <input id="file" type="file" hidden>
+        </label>
+        <button id="recordBtn" type="button" class="icon-btn" title="Gravar mensagem de áudio" aria-label="Gravar mensagem de áudio">🎤</button>
+        <textarea id="body" rows="1" placeholder="Escreva uma mensagem (Enter envia, Shift+Enter quebra linha)" aria-label="Mensagem" maxlength="8000"></textarea>
+        <button id="sendBtn" type="submit" class="btn-primary">Enviar</button>
+      </form>
+      <p id="status" class="status" role="status" aria-live="polite"></p>
+    </section>
+  </main>
+
+  <dialog id="dialog" closedby="any" aria-labelledby="dialogTitle">
+    <header class="dialog-header">
+      <h2 id="dialogTitle"></h2>
+      <button id="close" type="button">Fechar</button>
+    </header>
+    <div id="dialogBody"></div>
+  </dialog>
+</body>
+</html>

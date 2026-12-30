@@ -1,5 +1,35 @@
-// Cache only public shell; no private data, sessions, attachments or API responses.
-const CACHE='maia-work-shell-v1';const SHELL=['/','/style.css','/app.js','/manifest.webmanifest','/icon.png','/icon-192.png'];
-self.addEventListener('install',e=>e.waitUntil(caches.open(CACHE).then(c=>c.addAll(SHELL))));
-self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k.startsWith('maia-work-shell-')&&k!==CACHE).map(k=>caches.delete(k))))));
-self.addEventListener('fetch',e=>{const u=new URL(e.request.url);if(e.request.method!=='GET'||u.origin!==self.location.origin||!SHELL.includes(u.pathname))return;e.respondWith(fetch(e.request).catch(()=>caches.match(u.pathname)))});
+// Cache only public shell; never cache private data, sessions, attachments or API responses.
+const CACHE = 'maia-work-shell-v3';
+const SHELL = [
+  '/',
+  '/theme.js',
+  '/style.css',
+  '/app.js',
+  '/manifest.webmanifest',
+  '/icon.png',
+  '/icon-192.png'
+];
+
+self.addEventListener('install', (event) => {
+  event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)));
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    caches.keys().then((keys) =>
+      Promise.all(
+        keys
+          .filter((key) => key.startsWith('maia-work-shell-') && key !== CACHE)
+          .map((key) => caches.delete(key))
+      )
+    )
+  );
+});
+
+self.addEventListener('fetch', (event) => {
+  const url = new URL(event.request.url);
+  if (event.request.method !== 'GET' || url.origin !== self.location.origin || !SHELL.includes(url.pathname)) {
+    return;
+  }
+  event.respondWith(fetch(event.request).catch(() => caches.match(url.pathname)));
+});
