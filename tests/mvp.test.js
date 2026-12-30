@@ -57,7 +57,7 @@ test('MVP: activation, devices, messaging, tenant isolation, attachments, revoca
  assert.equal(db.prepare('PRAGMA journal_mode').get().journal_mode,'wal');
 });
 test('integration links and Chat API payload',async()=>{
- assert.match(meetInvite({MEET_URL:'https://meet.example/'}),/room=[a-f0-9]{36}/);
+ assert.match(meetInvite({MEET_URL:'https://meet.example/'}),/room=[a-f0-9]{32}$/);
  assert.equal(new URL(remoteInvite({REMOTE_URL:'https://remote.example/'},'123456789')).searchParams.get('connect'),'123456789');
  assert.throws(()=>remoteInvite({REMOTE_URL:'https://remote.example/'},'bad'));
  const old=globalThis.fetch;globalThis.fetch=async(url,options)=>{assert.equal(url.pathname,'/v1/chat/completions');const p=JSON.parse(options.body);assert.equal(p.rag_enabled,false);assert.equal(p.messages.length,1);assert.equal(options.headers.Authorization,'Bearer test');return new Response(JSON.stringify({choices:[{message:{content:'OK'}}]}),{status:200})};try{assert.equal(await askMaia({CHAT_URL:'http://localhost:3000',CHAT_MODEL:'test',CHAT_TOKEN:'test'},'hello'),'OK')}finally{globalThis.fetch=old}
