@@ -1,21 +1,25 @@
 asyncapi: 2.6.0
 info:
   title: Maia Work event hints
-  version: 0.1.0
+  version: 0.3.0
 servers:
   production:
     url: work.example.org
     protocol: wss
 channels:
   /ws:
-    description: Authenticated browser cookie and matching Origin required. Server-to-client only. REST remains canonical.
+    description: Authenticated unlocked browser cookie and matching Origin required. Server-to-client only. REST remains canonical.
     subscribe:
       message:
         oneOf:
           - $ref: '#/components/messages/Ready'
           - $ref: '#/components/messages/Changed'
+          - $ref: '#/components/messages/Delivered'
           - $ref: '#/components/messages/Read'
+          - $ref: '#/components/messages/Typing'
           - $ref: '#/components/messages/Presence'
+          - $ref: '#/components/messages/CallEvent'
+          - $ref: '#/components/messages/RemoteEvent'
 components:
   messages:
     Ready:
@@ -31,16 +35,53 @@ components:
         properties:
           type: {const: changed}
           conversation: {type: string, format: uuid}
+    Delivered:
+      payload:
+        type: object
+        required: [type, conversation, seq]
+        properties:
+          type: {const: delivered}
+          conversation: {type: string, format: uuid}
+          seq: {type: integer}
     Read:
       payload:
         type: object
-        required: [type, conversation]
+        required: [type, conversation, seq]
         properties:
           type: {const: read}
           conversation: {type: string, format: uuid}
+          seq: {type: integer}
+    Typing:
+      payload:
+        type: object
+        required: [type, conversation, user_id, name]
+        properties:
+          type: {const: typing}
+          conversation: {type: string, format: uuid}
+          user_id: {type: string, format: uuid}
+          name: {type: string}
     Presence:
       payload:
         type: object
         required: [type]
         properties:
           type: {const: presence}
+    CallEvent:
+      payload:
+        type: object
+        required: [type, call]
+        properties:
+          type:
+            type: string
+            enum: [call.ringing, call.accepted, call.declined, call.missed, call.ended]
+          call: {type: object}
+    RemoteEvent:
+      payload:
+        type: object
+        required: [type, conversation, request]
+        properties:
+          type:
+            type: string
+            enum: [remote.requested, remote.updated]
+          conversation: {type: string, format: uuid}
+          request: {type: object}

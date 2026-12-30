@@ -1,29 +1,59 @@
-# HTTP contract v0.1
-All paths under /api except /ws and public shell. JSON except raw upload/download. Every mutation requires exact Origin. Session via cookie maia_session. UTC epoch milliseconds. IDs opaque UUIDs except public 9 digits. Errors {"error":"message"} with 400/401/403/404/409/413/415/429/502/503. 201 on create.
+# HTTP contract v0.3
+All paths under `/api` except `/ws` and public shell (`/`, `/theme.js`, `/app.js`, `/style.css`, `/manifest.webmanifest`, `/sw.js`, `/icon*.png`). JSON except raw upload/download, CSV audit export, and SSE chat stream. Every non-GET/HEAD mutation requires exact `Origin`. Session via cookie `maia_session` (`HttpOnly; SameSite=Strict`; `Secure` under HTTPS). UTC epoch milliseconds. IDs opaque UUIDs except public 9-digit Work address. Errors `{"error":"message"}` with `400/401/403/404/409/410/413/415/422/423/429/502/503`. `429` includes `Retry-After`. `423` indicates a screen-locked device. `201` on create.
 
 |Method/path|Body/query|Result|
 |---|---|---|
-|GET /health|-|status|
-|POST /activate|code,label|ok + Set-Cookie|
-|GET /me|-|id,name,address,role,department,organization,integrations|
-|POST /logout|{}|ok + cleared cookie|
+|GET /health|-|status,version,uptime_ms,schema_version,ws_peers|
+|POST /activate|code,label|ok + Set-Cookie (enforces per-user device quota)|
+|GET /me|-|id,device_id,name,address,role,department,organization,locked,has_pin,integrations (allowed while locked)|
+|POST /logout|{}|ok + cleared cookie (allowed while locked)|
+|POST /device/rotate|{}|ok + rotated Set-Cookie (invalidates previous token and closes old WS)|
+|POST /device/pin|pin (4-12 chars or empty to clear), current_pin?|ok,has_pin|
+|POST /device/lock|{}|ok,locked (closes WS; blocks non-unlock endpoints with 423)|
+|POST /device/unlock|pin?|ok,locked (rate-limited; allowed while locked)|
 |GET /contacts|-|id,name,address,department,online[]|
-|GET /devices|-|id,label,created,expires,revoked,current[]|
-|POST /devices/revoke|id|ok|
+|GET /devices|-|id,label,created,expires,revoked,last_seen,locked_at,current[]|
+|POST /devices/revoke|id|ok (closes WS, writes audit)|
+|GET /remote/devices|-|user's own registered Maia Remote workstations[]|
+|POST /remote/devices|label,address (9 digits)|workstation (201; max 20 per user)|
+|DELETE /remote/devices/{id}|-|ok|
 |GET /admin/users|-|org users including email/phone, admin only|
-|POST /admin/users|name,email,phone?,department?|id,code|
+|POST /admin/users|name,email,phone?,department?|id,code (201; enforces org max_users quota)|
 |POST /admin/activate|id|code|
-|POST /admin/disable|id|ok|
-|GET /conversations|-|id,type,title,unread,latest[]|
-|POST /conversations|type direct/group,members[] user IDs,title for group|id|
-|GET /conversations/{id}/messages|after or before sequence (optional), limit fixed 100|seq,id,conversation_id,sender_id,client_id,body,created,sender,attachment info,read_count[]|
-|POST /conversations/{id}/messages|body,client_id|message|
-|POST /conversations/{id}/read|seq|ok|
-|POST /conversations/{id}/upload|name,client_id query; raw body ≤10 MiB|message|
-|GET /attachments/{id}|-|private binary download|
-|POST /conversations/{id}/meet|{}|url,warning|
-|POST /integrations/remote|address (Remote ID)|url|
-|POST /integrations/chat|prompt|answer|
-|POST /integrations/rag|not supported|503|
-
-Client generates stable UUID client_id for retries within one sender. Server deduplicates. Work numeric user ID does not grant access, and group/direct members are fixed for 0.1.0. Code issuance returns secret once; admin conveys it privately. Integration credentials are never returned.
+|POST /admin/disable|id|ok (revokes devices, clears activations, closes WS)|
+|POST /admin/enable|id|ok (reactivates member, enforces max_users)|
+|POST /admin/role|id,role (`admin`\|`member`)|ok,id,role (prevents demoting last active admin)|
+|GET /admin/quotas|-|used_bytes,quota_bytes,active_users,max_users,max_devices_per_user,retention_days,total_messages,total_attachments|
+|PATCH /admin/quotas|quota_bytes?,max_users?,max_devices_per_user?,retention_days?|updated quotas|
+|GET /admin/audit|limit?,before?,format=json\|csv|org audit events (CSV neutralizes spreadsheet formulas)|
+|GET /search|q,conversation_id?,limit?|scoped search strictly within caller's non-deleted memberships in caller's org|
+|GET /calls/active|-|ringing/active Maia Meet calls for caller's conversations[]|
+|POST /calls/{id}/accept|{}|call,url,room_id|
+|POST /calls/{id}/decline|{}|call|
+|POST /calls/{id}/end|{}|call|
+|POST /remote-requests/{id}/respond|decision (`approve`\|`decline`), device_id? or address?|request,url? (target user ONLY; 403 for all others)|
+|GET /conversations|-|id,type,my_role,title,peer_id,member_count,unread,latest,last_body,last_kind,last_created,last_deleted_at,last_attachment[]|
+|POST /conversations|type direct/group,members[] user IDs,title for group|id (201)|
+|PATCH /conversations/{id}|title|id,title (group owner or org admin only)|
+|GET /conversations/{id}/members|-|id,name,address,department,role,online,last_delivered,last_read,joined_at[]|
+|POST /conversations/{id}/members|members[] user IDs|added[] (201; group owner or org admin only)|
+|DELETE /conversations/{id}/members/{userId}|-|ok (self leave, or owner/admin remove; auto-promotes next owner)|
+|GET /conversations/{id}/messages|after or before sequence (optional), limit 1..100|message[] + `X-Has-More: true\|false` header (`kind`, `edited_at`, `deleted_at`, `reply_to_id`, `delivered_count`, `read_count`, attachment metadata)|
+|POST /conversations/{id}/messages|body,client_id,reply_to_id?|message (201; idempotent per sender+client_id; reply_to_id must be in same conversation)|
+|PATCH /conversations/{id}/messages/{msgId}|body|updated message (author-only for non-deleted text messages)|
+|DELETE /conversations/{id}/messages/{msgId}|-|ok,id,deleted_at (soft delete + physical attachment purge; author, group owner, or admin)|
+|POST /conversations/{id}/delivered|seq|ok (per-device + per-member monotonic delivery receipt)|
+|POST /conversations/{id}/read|seq|ok (per-device + per-member monotonic read receipt)|
+|POST /conversations/{id}/typing|{}|ok (ephemeral rate-limited WS hint; never persisted)|
+|POST /conversations/{id}/upload|name,client_id,kind?,duration_ms? query; raw body <=10 MiB|message (201, or 200 on duplicate client_id; magic-byte + scanner + org quota enforced)|
+|POST /conversations/{id}/meet|{}|url,room_id (32-char hex compatible with Maia Meet),warning|
+|POST /conversations/{id}/calls|mode (`audio`\|`video`)|call,url,room_id,warning (201; ringing timeout auto-marks missed)|
+|GET /conversations/{id}/remote-requests|-|recent Remote consent requests in conversation[]|
+|POST /conversations/{id}/remote-requests|target_user_id,reason?|request (201)|
+|GET /attachments/{id}|-|private binary download (`application/octet-stream`, `Content-Disposition: attachment`; 404 if missing on disk)|
+|POST /integrations/remote|address (9-digit Remote ID, spaces/hyphens accepted)|url,address,warning|
+|GET /integrations/chat/history|-|caller's private AI history (last 30, strictly user-scoped)|
+|DELETE /integrations/chat/history|-|ok (clears caller's private AI history)|
+|POST /integrations/chat|prompt,save_history?|answer (non-streaming, `rag_enabled: false`)|
+|POST /integrations/chat/stream|prompt,save_history?|SSE `text/event-stream` (`data: {"delta":"..."}` + `data: [DONE]`, `rag_enabled: false`)|
+|POST /integrations/rag|not supported|503 (disabled until document ACL enforcement is verified)|

@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Maia Work HTTP API",
-    "version": "0.1.0",
-    "description": "Initial route inventory; field-level semantics in HTTP.md."
+    "version": "0.3.0",
+    "description": "Maia Work v0.3.0 route inventory; field-level semantics in HTTP.md."
   },
   "servers": [
     {
@@ -23,10 +23,10 @@
     "/health": {
       "get": {
         "summary": "GET /health",
-        "description": "Request: -. Result: status. See HTTP.md for field semantics.",
+        "description": "Request: -. Result: status,version,uptime_ms,schema_version,ws_peers. See HTTP.md for field semantics.",
         "responses": {
           "200": {
-            "description": "status"
+            "description": "status,version,uptime_ms,schema_version,ws_peers"
           },
           "201": {
             "description": "Created"
@@ -43,8 +43,26 @@
           "404": {
             "description": "Not found"
           },
+          "409": {
+            "description": "Conflict"
+          },
+          "413": {
+            "description": "Payload or quota limit exceeded"
+          },
+          "415": {
+            "description": "Unsupported media type"
+          },
+          "422": {
+            "description": "Blocked by security scanner"
+          },
+          "423": {
+            "description": "Device locked"
+          },
           "429": {
             "description": "Too many requests"
+          },
+          "503": {
+            "description": "Integration unavailable or disabled"
           }
         }
       }
@@ -52,10 +70,10 @@
     "/activate": {
       "post": {
         "summary": "POST /activate",
-        "description": "Request: code,label. Result: ok + Set-Cookie. See HTTP.md for field semantics.",
+        "description": "Request: code,label. Result: ok + Set-Cookie (enforces per-user device quota). See HTTP.md for field semantics.",
         "responses": {
           "200": {
-            "description": "ok + Set-Cookie"
+            "description": "ok + Set-Cookie (enforces per-user device quota)"
           },
           "201": {
             "description": "Created"
@@ -72,8 +90,26 @@
           "404": {
             "description": "Not found"
           },
+          "409": {
+            "description": "Conflict"
+          },
+          "413": {
+            "description": "Payload or quota limit exceeded"
+          },
+          "415": {
+            "description": "Unsupported media type"
+          },
+          "422": {
+            "description": "Blocked by security scanner"
+          },
+          "423": {
+            "description": "Device locked"
+          },
           "429": {
             "description": "Too many requests"
+          },
+          "503": {
+            "description": "Integration unavailable or disabled"
           }
         },
         "requestBody": {
@@ -90,10 +126,10 @@
     "/me": {
       "get": {
         "summary": "GET /me",
-        "description": "Request: -. Result: id,name,address,role,department,organization,integrations. See HTTP.md for field semantics.",
+        "description": "Request: -. Result: id,device_id,name,address,role,department,organization,locked,has_pin,integrations (allowed while locked). See HTTP.md for field semantics.",
         "responses": {
           "200": {
-            "description": "id,name,address,role,department,organization,integrations"
+            "description": "id,device_id,name,address,role,department,organization,locked,has_pin,integrations (allowed while locked)"
           },
           "201": {
             "description": "Created"
@@ -110,8 +146,26 @@
           "404": {
             "description": "Not found"
           },
+          "409": {
+            "description": "Conflict"
+          },
+          "413": {
+            "description": "Payload or quota limit exceeded"
+          },
+          "415": {
+            "description": "Unsupported media type"
+          },
+          "422": {
+            "description": "Blocked by security scanner"
+          },
+          "423": {
+            "description": "Device locked"
+          },
           "429": {
             "description": "Too many requests"
+          },
+          "503": {
+            "description": "Integration unavailable or disabled"
           }
         },
         "security": [
@@ -124,10 +178,10 @@
     "/logout": {
       "post": {
         "summary": "POST /logout",
-        "description": "Request: {}. Result: ok + cleared cookie. See HTTP.md for field semantics.",
+        "description": "Request: {}. Result: ok + cleared cookie (allowed while locked). See HTTP.md for field semantics.",
         "responses": {
           "200": {
-            "description": "ok + cleared cookie"
+            "description": "ok + cleared cookie (allowed while locked)"
           },
           "201": {
             "description": "Created"
@@ -144,8 +198,270 @@
           "404": {
             "description": "Not found"
           },
+          "409": {
+            "description": "Conflict"
+          },
+          "413": {
+            "description": "Payload or quota limit exceeded"
+          },
+          "415": {
+            "description": "Unsupported media type"
+          },
+          "422": {
+            "description": "Blocked by security scanner"
+          },
+          "423": {
+            "description": "Device locked"
+          },
           "429": {
             "description": "Too many requests"
+          },
+          "503": {
+            "description": "Integration unavailable or disabled"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/device/rotate": {
+      "post": {
+        "summary": "POST /device/rotate",
+        "description": "Request: {}. Result: ok + rotated Set-Cookie (invalidates previous token and closes old WS). See HTTP.md for field semantics.",
+        "responses": {
+          "200": {
+            "description": "ok + rotated Set-Cookie (invalidates previous token and closes old WS)"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "409": {
+            "description": "Conflict"
+          },
+          "413": {
+            "description": "Payload or quota limit exceeded"
+          },
+          "415": {
+            "description": "Unsupported media type"
+          },
+          "422": {
+            "description": "Blocked by security scanner"
+          },
+          "423": {
+            "description": "Device locked"
+          },
+          "429": {
+            "description": "Too many requests"
+          },
+          "503": {
+            "description": "Integration unavailable or disabled"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/device/pin": {
+      "post": {
+        "summary": "POST /device/pin",
+        "description": "Request: pin (4-12 chars or empty to clear), current_pin?. Result: ok,has_pin. See HTTP.md for field semantics.",
+        "responses": {
+          "200": {
+            "description": "ok,has_pin"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "409": {
+            "description": "Conflict"
+          },
+          "413": {
+            "description": "Payload or quota limit exceeded"
+          },
+          "415": {
+            "description": "Unsupported media type"
+          },
+          "422": {
+            "description": "Blocked by security scanner"
+          },
+          "423": {
+            "description": "Device locked"
+          },
+          "429": {
+            "description": "Too many requests"
+          },
+          "503": {
+            "description": "Integration unavailable or disabled"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/device/lock": {
+      "post": {
+        "summary": "POST /device/lock",
+        "description": "Request: {}. Result: ok,locked (closes WS; blocks non-unlock endpoints with 423). See HTTP.md for field semantics.",
+        "responses": {
+          "200": {
+            "description": "ok,locked (closes WS; blocks non-unlock endpoints with 423)"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "409": {
+            "description": "Conflict"
+          },
+          "413": {
+            "description": "Payload or quota limit exceeded"
+          },
+          "415": {
+            "description": "Unsupported media type"
+          },
+          "422": {
+            "description": "Blocked by security scanner"
+          },
+          "423": {
+            "description": "Device locked"
+          },
+          "429": {
+            "description": "Too many requests"
+          },
+          "503": {
+            "description": "Integration unavailable or disabled"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/device/unlock": {
+      "post": {
+        "summary": "POST /device/unlock",
+        "description": "Request: pin?. Result: ok,locked (rate-limited; allowed while locked). See HTTP.md for field semantics.",
+        "responses": {
+          "200": {
+            "description": "ok,locked (rate-limited; allowed while locked)"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "409": {
+            "description": "Conflict"
+          },
+          "413": {
+            "description": "Payload or quota limit exceeded"
+          },
+          "415": {
+            "description": "Unsupported media type"
+          },
+          "422": {
+            "description": "Blocked by security scanner"
+          },
+          "423": {
+            "description": "Device locked"
+          },
+          "429": {
+            "description": "Too many requests"
+          },
+          "503": {
+            "description": "Integration unavailable or disabled"
           }
         },
         "security": [
@@ -187,8 +503,26 @@
           "404": {
             "description": "Not found"
           },
+          "409": {
+            "description": "Conflict"
+          },
+          "413": {
+            "description": "Payload or quota limit exceeded"
+          },
+          "415": {
+            "description": "Unsupported media type"
+          },
+          "422": {
+            "description": "Blocked by security scanner"
+          },
+          "423": {
+            "description": "Device locked"
+          },
           "429": {
             "description": "Too many requests"
+          },
+          "503": {
+            "description": "Integration unavailable or disabled"
           }
         },
         "security": [
@@ -201,10 +535,10 @@
     "/devices": {
       "get": {
         "summary": "GET /devices",
-        "description": "Request: -. Result: id,label,created,expires,revoked,current[]. See HTTP.md for field semantics.",
+        "description": "Request: -. Result: id,label,created,expires,revoked,last_seen,locked_at,current[]. See HTTP.md for field semantics.",
         "responses": {
           "200": {
-            "description": "id,label,created,expires,revoked,current[]"
+            "description": "id,label,created,expires,revoked,last_seen,locked_at,current[]"
           },
           "201": {
             "description": "Created"
@@ -221,8 +555,26 @@
           "404": {
             "description": "Not found"
           },
+          "409": {
+            "description": "Conflict"
+          },
+          "413": {
+            "description": "Payload or quota limit exceeded"
+          },
+          "415": {
+            "description": "Unsupported media type"
+          },
+          "422": {
+            "description": "Blocked by security scanner"
+          },
+          "423": {
+            "description": "Device locked"
+          },
           "429": {
             "description": "Too many requests"
+          },
+          "503": {
+            "description": "Integration unavailable or disabled"
           }
         },
         "security": [
@@ -235,7 +587,179 @@
     "/devices/revoke": {
       "post": {
         "summary": "POST /devices/revoke",
-        "description": "Request: id. Result: ok. See HTTP.md for field semantics.",
+        "description": "Request: id. Result: ok (closes WS, writes audit). See HTTP.md for field semantics.",
+        "responses": {
+          "200": {
+            "description": "ok (closes WS, writes audit)"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "409": {
+            "description": "Conflict"
+          },
+          "413": {
+            "description": "Payload or quota limit exceeded"
+          },
+          "415": {
+            "description": "Unsupported media type"
+          },
+          "422": {
+            "description": "Blocked by security scanner"
+          },
+          "423": {
+            "description": "Device locked"
+          },
+          "429": {
+            "description": "Too many requests"
+          },
+          "503": {
+            "description": "Integration unavailable or disabled"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/remote/devices": {
+      "get": {
+        "summary": "GET /remote/devices",
+        "description": "Request: -. Result: user's own registered Maia Remote workstations[]. See HTTP.md for field semantics.",
+        "responses": {
+          "200": {
+            "description": "user's own registered Maia Remote workstations[]"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "409": {
+            "description": "Conflict"
+          },
+          "413": {
+            "description": "Payload or quota limit exceeded"
+          },
+          "415": {
+            "description": "Unsupported media type"
+          },
+          "422": {
+            "description": "Blocked by security scanner"
+          },
+          "423": {
+            "description": "Device locked"
+          },
+          "429": {
+            "description": "Too many requests"
+          },
+          "503": {
+            "description": "Integration unavailable or disabled"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "post": {
+        "summary": "POST /remote/devices",
+        "description": "Request: label,address (9 digits). Result: workstation (201; max 20 per user). See HTTP.md for field semantics.",
+        "responses": {
+          "200": {
+            "description": "workstation (201; max 20 per user)"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "409": {
+            "description": "Conflict"
+          },
+          "413": {
+            "description": "Payload or quota limit exceeded"
+          },
+          "415": {
+            "description": "Unsupported media type"
+          },
+          "422": {
+            "description": "Blocked by security scanner"
+          },
+          "423": {
+            "description": "Device locked"
+          },
+          "429": {
+            "description": "Too many requests"
+          },
+          "503": {
+            "description": "Integration unavailable or disabled"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/remote/devices/{id}": {
+      "delete": {
+        "summary": "DELETE /remote/devices/{id}",
+        "description": "Request: -. Result: ok. See HTTP.md for field semantics.",
         "responses": {
           "200": {
             "description": "ok"
@@ -255,8 +779,26 @@
           "404": {
             "description": "Not found"
           },
+          "409": {
+            "description": "Conflict"
+          },
+          "413": {
+            "description": "Payload or quota limit exceeded"
+          },
+          "415": {
+            "description": "Unsupported media type"
+          },
+          "422": {
+            "description": "Blocked by security scanner"
+          },
+          "423": {
+            "description": "Device locked"
+          },
           "429": {
             "description": "Too many requests"
+          },
+          "503": {
+            "description": "Integration unavailable or disabled"
           }
         },
         "security": [
@@ -264,15 +806,16 @@
             "session": []
           }
         ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object"
-              }
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
             }
           }
-        }
+        ]
       }
     },
     "/admin/users": {
@@ -298,8 +841,26 @@
           "404": {
             "description": "Not found"
           },
+          "409": {
+            "description": "Conflict"
+          },
+          "413": {
+            "description": "Payload or quota limit exceeded"
+          },
+          "415": {
+            "description": "Unsupported media type"
+          },
+          "422": {
+            "description": "Blocked by security scanner"
+          },
+          "423": {
+            "description": "Device locked"
+          },
           "429": {
             "description": "Too many requests"
+          },
+          "503": {
+            "description": "Integration unavailable or disabled"
           }
         },
         "security": [
@@ -310,10 +871,10 @@
       },
       "post": {
         "summary": "POST /admin/users",
-        "description": "Request: name,email,phone?,department?. Result: id,code. See HTTP.md for field semantics.",
+        "description": "Request: name,email,phone?,department?. Result: id,code (201; enforces org max_users quota). See HTTP.md for field semantics.",
         "responses": {
           "200": {
-            "description": "id,code"
+            "description": "id,code (201; enforces org max_users quota)"
           },
           "201": {
             "description": "Created"
@@ -330,8 +891,26 @@
           "404": {
             "description": "Not found"
           },
+          "409": {
+            "description": "Conflict"
+          },
+          "413": {
+            "description": "Payload or quota limit exceeded"
+          },
+          "415": {
+            "description": "Unsupported media type"
+          },
+          "422": {
+            "description": "Blocked by security scanner"
+          },
+          "423": {
+            "description": "Device locked"
+          },
           "429": {
             "description": "Too many requests"
+          },
+          "503": {
+            "description": "Integration unavailable or disabled"
           }
         },
         "security": [
@@ -373,8 +952,26 @@
           "404": {
             "description": "Not found"
           },
+          "409": {
+            "description": "Conflict"
+          },
+          "413": {
+            "description": "Payload or quota limit exceeded"
+          },
+          "415": {
+            "description": "Unsupported media type"
+          },
+          "422": {
+            "description": "Blocked by security scanner"
+          },
+          "423": {
+            "description": "Device locked"
+          },
           "429": {
             "description": "Too many requests"
+          },
+          "503": {
+            "description": "Integration unavailable or disabled"
           }
         },
         "security": [
@@ -396,10 +993,10 @@
     "/admin/disable": {
       "post": {
         "summary": "POST /admin/disable",
-        "description": "Request: id. Result: ok. See HTTP.md for field semantics.",
+        "description": "Request: id. Result: ok (revokes devices, clears activations, closes WS). See HTTP.md for field semantics.",
         "responses": {
           "200": {
-            "description": "ok"
+            "description": "ok (revokes devices, clears activations, closes WS)"
           },
           "201": {
             "description": "Created"
@@ -416,13 +1013,520 @@
           "404": {
             "description": "Not found"
           },
+          "409": {
+            "description": "Conflict"
+          },
+          "413": {
+            "description": "Payload or quota limit exceeded"
+          },
+          "415": {
+            "description": "Unsupported media type"
+          },
+          "422": {
+            "description": "Blocked by security scanner"
+          },
+          "423": {
+            "description": "Device locked"
+          },
           "429": {
             "description": "Too many requests"
+          },
+          "503": {
+            "description": "Integration unavailable or disabled"
           }
         },
         "security": [
           {
             "session": []
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/enable": {
+      "post": {
+        "summary": "POST /admin/enable",
+        "description": "Request: id. Result: ok (reactivates member, enforces max_users). See HTTP.md for field semantics.",
+        "responses": {
+          "200": {
+            "description": "ok (reactivates member, enforces max_users)"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "409": {
+            "description": "Conflict"
+          },
+          "413": {
+            "description": "Payload or quota limit exceeded"
+          },
+          "415": {
+            "description": "Unsupported media type"
+          },
+          "422": {
+            "description": "Blocked by security scanner"
+          },
+          "423": {
+            "description": "Device locked"
+          },
+          "429": {
+            "description": "Too many requests"
+          },
+          "503": {
+            "description": "Integration unavailable or disabled"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/quotas": {
+      "get": {
+        "summary": "GET /admin/quotas",
+        "description": "Request: -. Result: used_bytes,quota_bytes,active_users,max_users,max_devices_per_user,retention_days,total_messages,total_attachments. See HTTP.md for field semantics.",
+        "responses": {
+          "200": {
+            "description": "used_bytes,quota_bytes,active_users,max_users,max_devices_per_user,retention_days,total_messages,total_attachments"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "409": {
+            "description": "Conflict"
+          },
+          "413": {
+            "description": "Payload or quota limit exceeded"
+          },
+          "415": {
+            "description": "Unsupported media type"
+          },
+          "422": {
+            "description": "Blocked by security scanner"
+          },
+          "423": {
+            "description": "Device locked"
+          },
+          "429": {
+            "description": "Too many requests"
+          },
+          "503": {
+            "description": "Integration unavailable or disabled"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "patch": {
+        "summary": "PATCH /admin/quotas",
+        "description": "Request: quota_bytes?,max_users?,max_devices_per_user?,retention_days?. Result: updated quotas. See HTTP.md for field semantics.",
+        "responses": {
+          "200": {
+            "description": "updated quotas"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "409": {
+            "description": "Conflict"
+          },
+          "413": {
+            "description": "Payload or quota limit exceeded"
+          },
+          "415": {
+            "description": "Unsupported media type"
+          },
+          "422": {
+            "description": "Blocked by security scanner"
+          },
+          "423": {
+            "description": "Device locked"
+          },
+          "429": {
+            "description": "Too many requests"
+          },
+          "503": {
+            "description": "Integration unavailable or disabled"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/search": {
+      "get": {
+        "summary": "GET /search",
+        "description": "Request: q,conversation_id?,limit?. Result: scoped search strictly within caller's non-deleted memberships in caller's org. See HTTP.md for field semantics.",
+        "responses": {
+          "200": {
+            "description": "scoped search strictly within caller's non-deleted memberships in caller's org"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "409": {
+            "description": "Conflict"
+          },
+          "413": {
+            "description": "Payload or quota limit exceeded"
+          },
+          "415": {
+            "description": "Unsupported media type"
+          },
+          "422": {
+            "description": "Blocked by security scanner"
+          },
+          "423": {
+            "description": "Device locked"
+          },
+          "429": {
+            "description": "Too many requests"
+          },
+          "503": {
+            "description": "Integration unavailable or disabled"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/calls/active": {
+      "get": {
+        "summary": "GET /calls/active",
+        "description": "Request: -. Result: ringing/active Maia Meet calls for caller's conversations[]. See HTTP.md for field semantics.",
+        "responses": {
+          "200": {
+            "description": "ringing/active Maia Meet calls for caller's conversations[]"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "409": {
+            "description": "Conflict"
+          },
+          "413": {
+            "description": "Payload or quota limit exceeded"
+          },
+          "415": {
+            "description": "Unsupported media type"
+          },
+          "422": {
+            "description": "Blocked by security scanner"
+          },
+          "423": {
+            "description": "Device locked"
+          },
+          "429": {
+            "description": "Too many requests"
+          },
+          "503": {
+            "description": "Integration unavailable or disabled"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/calls/{id}/accept": {
+      "post": {
+        "summary": "POST /calls/{id}/accept",
+        "description": "Request: {}. Result: call,url,room_id. See HTTP.md for field semantics.",
+        "responses": {
+          "200": {
+            "description": "call,url,room_id"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "409": {
+            "description": "Conflict"
+          },
+          "413": {
+            "description": "Payload or quota limit exceeded"
+          },
+          "415": {
+            "description": "Unsupported media type"
+          },
+          "422": {
+            "description": "Blocked by security scanner"
+          },
+          "423": {
+            "description": "Device locked"
+          },
+          "429": {
+            "description": "Too many requests"
+          },
+          "503": {
+            "description": "Integration unavailable or disabled"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/calls/{id}/decline": {
+      "post": {
+        "summary": "POST /calls/{id}/decline",
+        "description": "Request: {}. Result: call. See HTTP.md for field semantics.",
+        "responses": {
+          "200": {
+            "description": "call"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "409": {
+            "description": "Conflict"
+          },
+          "413": {
+            "description": "Payload or quota limit exceeded"
+          },
+          "415": {
+            "description": "Unsupported media type"
+          },
+          "422": {
+            "description": "Blocked by security scanner"
+          },
+          "423": {
+            "description": "Device locked"
+          },
+          "429": {
+            "description": "Too many requests"
+          },
+          "503": {
+            "description": "Integration unavailable or disabled"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/calls/{id}/end": {
+      "post": {
+        "summary": "POST /calls/{id}/end",
+        "description": "Request: {}. Result: call. See HTTP.md for field semantics.",
+        "responses": {
+          "200": {
+            "description": "call"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "409": {
+            "description": "Conflict"
+          },
+          "413": {
+            "description": "Payload or quota limit exceeded"
+          },
+          "415": {
+            "description": "Unsupported media type"
+          },
+          "422": {
+            "description": "Blocked by security scanner"
+          },
+          "423": {
+            "description": "Device locked"
+          },
+          "429": {
+            "description": "Too many requests"
+          },
+          "503": {
+            "description": "Integration unavailable or disabled"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -439,10 +1543,10 @@
     "/conversations": {
       "get": {
         "summary": "GET /conversations",
-        "description": "Request: -. Result: id,type,title,unread,latest[]. See HTTP.md for field semantics.",
+        "description": "Request: -. Result: id,type,my_role,title,peer_id,member_count,unread,latest,last_body,last_kind,last_created,last_deleted_at,last_attachment[]. See HTTP.md for field semantics.",
         "responses": {
           "200": {
-            "description": "id,type,title,unread,latest[]"
+            "description": "id,type,my_role,title,peer_id,member_count,unread,latest,last_body,last_kind,last_created,last_deleted_at,last_attachment[]"
           },
           "201": {
             "description": "Created"
@@ -459,8 +1563,26 @@
           "404": {
             "description": "Not found"
           },
+          "409": {
+            "description": "Conflict"
+          },
+          "413": {
+            "description": "Payload or quota limit exceeded"
+          },
+          "415": {
+            "description": "Unsupported media type"
+          },
+          "422": {
+            "description": "Blocked by security scanner"
+          },
+          "423": {
+            "description": "Device locked"
+          },
           "429": {
             "description": "Too many requests"
+          },
+          "503": {
+            "description": "Integration unavailable or disabled"
           }
         },
         "security": [
@@ -471,10 +1593,10 @@
       },
       "post": {
         "summary": "POST /conversations",
-        "description": "Request: type direct/group,members[] user IDs,title for group. Result: id. See HTTP.md for field semantics.",
+        "description": "Request: type direct/group,members[] user IDs,title for group. Result: id (201). See HTTP.md for field semantics.",
         "responses": {
           "200": {
-            "description": "id"
+            "description": "id (201)"
           },
           "201": {
             "description": "Created"
@@ -491,8 +1613,26 @@
           "404": {
             "description": "Not found"
           },
+          "409": {
+            "description": "Conflict"
+          },
+          "413": {
+            "description": "Payload or quota limit exceeded"
+          },
+          "415": {
+            "description": "Unsupported media type"
+          },
+          "422": {
+            "description": "Blocked by security scanner"
+          },
+          "423": {
+            "description": "Device locked"
+          },
           "429": {
             "description": "Too many requests"
+          },
+          "503": {
+            "description": "Integration unavailable or disabled"
           }
         },
         "security": [
@@ -511,13 +1651,13 @@
         }
       }
     },
-    "/conversations/{id}/messages": {
-      "get": {
-        "summary": "GET /conversations/{id}/messages",
-        "description": "Request: after or before sequence (optional), limit fixed 100. Result: seq,id,conversation_id,sender_id,client_id,body,created,sender,attachment info,read_count[]. See HTTP.md for field semantics.",
+    "/conversations/{id}": {
+      "patch": {
+        "summary": "PATCH /conversations/{id}",
+        "description": "Request: title. Result: id,title (group owner or org admin only). See HTTP.md for field semantics.",
         "responses": {
           "200": {
-            "description": "seq,id,conversation_id,sender_id,client_id,body,created,sender,attachment info,read_count[]"
+            "description": "id,title (group owner or org admin only)"
           },
           "201": {
             "description": "Created"
@@ -534,8 +1674,97 @@
           "404": {
             "description": "Not found"
           },
+          "409": {
+            "description": "Conflict"
+          },
+          "413": {
+            "description": "Payload or quota limit exceeded"
+          },
+          "415": {
+            "description": "Unsupported media type"
+          },
+          "422": {
+            "description": "Blocked by security scanner"
+          },
+          "423": {
+            "description": "Device locked"
+          },
           "429": {
             "description": "Too many requests"
+          },
+          "503": {
+            "description": "Integration unavailable or disabled"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/conversations/{id}/members": {
+      "get": {
+        "summary": "GET /conversations/{id}/members",
+        "description": "Request: -. Result: id,name,address,department,role,online,last_delivered,last_read,joined_at[]. See HTTP.md for field semantics.",
+        "responses": {
+          "200": {
+            "description": "id,name,address,department,role,online,last_delivered,last_read,joined_at[]"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "409": {
+            "description": "Conflict"
+          },
+          "413": {
+            "description": "Payload or quota limit exceeded"
+          },
+          "415": {
+            "description": "Unsupported media type"
+          },
+          "422": {
+            "description": "Blocked by security scanner"
+          },
+          "423": {
+            "description": "Device locked"
+          },
+          "429": {
+            "description": "Too many requests"
+          },
+          "503": {
+            "description": "Integration unavailable or disabled"
           }
         },
         "security": [
@@ -555,11 +1784,11 @@
         ]
       },
       "post": {
-        "summary": "POST /conversations/{id}/messages",
-        "description": "Request: body,client_id. Result: message. See HTTP.md for field semantics.",
+        "summary": "POST /conversations/{id}/members",
+        "description": "Request: members[] user IDs. Result: added[] (201; group owner or org admin only). See HTTP.md for field semantics.",
         "responses": {
           "200": {
-            "description": "message"
+            "description": "added[] (201; group owner or org admin only)"
           },
           "201": {
             "description": "Created"
@@ -576,8 +1805,385 @@
           "404": {
             "description": "Not found"
           },
+          "409": {
+            "description": "Conflict"
+          },
+          "413": {
+            "description": "Payload or quota limit exceeded"
+          },
+          "415": {
+            "description": "Unsupported media type"
+          },
+          "422": {
+            "description": "Blocked by security scanner"
+          },
+          "423": {
+            "description": "Device locked"
+          },
           "429": {
             "description": "Too many requests"
+          },
+          "503": {
+            "description": "Integration unavailable or disabled"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/conversations/{id}/members/{userId}": {
+      "delete": {
+        "summary": "DELETE /conversations/{id}/members/{userId}",
+        "description": "Request: -. Result: ok (self leave, or owner/admin remove; auto-promotes next owner). See HTTP.md for field semantics.",
+        "responses": {
+          "200": {
+            "description": "ok (self leave, or owner/admin remove; auto-promotes next owner)"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "409": {
+            "description": "Conflict"
+          },
+          "413": {
+            "description": "Payload or quota limit exceeded"
+          },
+          "415": {
+            "description": "Unsupported media type"
+          },
+          "422": {
+            "description": "Blocked by security scanner"
+          },
+          "423": {
+            "description": "Device locked"
+          },
+          "429": {
+            "description": "Too many requests"
+          },
+          "503": {
+            "description": "Integration unavailable or disabled"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "userId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/conversations/{id}/messages": {
+      "post": {
+        "summary": "POST /conversations/{id}/messages",
+        "description": "Request: body,client_id,reply_to_id?. Result: message (201; idempotent per sender+client_id; reply_to_id must be in same conversation). See HTTP.md for field semantics.",
+        "responses": {
+          "200": {
+            "description": "message (201; idempotent per sender+client_id; reply_to_id must be in same conversation)"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "409": {
+            "description": "Conflict"
+          },
+          "413": {
+            "description": "Payload or quota limit exceeded"
+          },
+          "415": {
+            "description": "Unsupported media type"
+          },
+          "422": {
+            "description": "Blocked by security scanner"
+          },
+          "423": {
+            "description": "Device locked"
+          },
+          "429": {
+            "description": "Too many requests"
+          },
+          "503": {
+            "description": "Integration unavailable or disabled"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/conversations/{id}/messages/{msgId}": {
+      "patch": {
+        "summary": "PATCH /conversations/{id}/messages/{msgId}",
+        "description": "Request: body. Result: updated message (author-only for non-deleted text messages). See HTTP.md for field semantics.",
+        "responses": {
+          "200": {
+            "description": "updated message (author-only for non-deleted text messages)"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "409": {
+            "description": "Conflict"
+          },
+          "413": {
+            "description": "Payload or quota limit exceeded"
+          },
+          "415": {
+            "description": "Unsupported media type"
+          },
+          "422": {
+            "description": "Blocked by security scanner"
+          },
+          "423": {
+            "description": "Device locked"
+          },
+          "429": {
+            "description": "Too many requests"
+          },
+          "503": {
+            "description": "Integration unavailable or disabled"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "msgId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "DELETE /conversations/{id}/messages/{msgId}",
+        "description": "Request: -. Result: ok,id,deleted_at (soft delete + physical attachment purge; author, group owner, or admin). See HTTP.md for field semantics.",
+        "responses": {
+          "200": {
+            "description": "ok,id,deleted_at (soft delete + physical attachment purge; author, group owner, or admin)"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "409": {
+            "description": "Conflict"
+          },
+          "413": {
+            "description": "Payload or quota limit exceeded"
+          },
+          "415": {
+            "description": "Unsupported media type"
+          },
+          "422": {
+            "description": "Blocked by security scanner"
+          },
+          "423": {
+            "description": "Device locked"
+          },
+          "429": {
+            "description": "Too many requests"
+          },
+          "503": {
+            "description": "Integration unavailable or disabled"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "msgId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/conversations/{id}/delivered": {
+      "post": {
+        "summary": "POST /conversations/{id}/delivered",
+        "description": "Request: seq. Result: ok (per-device + per-member monotonic delivery receipt). See HTTP.md for field semantics.",
+        "responses": {
+          "200": {
+            "description": "ok (per-device + per-member monotonic delivery receipt)"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "409": {
+            "description": "Conflict"
+          },
+          "413": {
+            "description": "Payload or quota limit exceeded"
+          },
+          "415": {
+            "description": "Unsupported media type"
+          },
+          "422": {
+            "description": "Blocked by security scanner"
+          },
+          "423": {
+            "description": "Device locked"
+          },
+          "429": {
+            "description": "Too many requests"
+          },
+          "503": {
+            "description": "Integration unavailable or disabled"
           }
         },
         "security": [
@@ -609,10 +2215,10 @@
     "/conversations/{id}/read": {
       "post": {
         "summary": "POST /conversations/{id}/read",
-        "description": "Request: seq. Result: ok. See HTTP.md for field semantics.",
+        "description": "Request: seq. Result: ok (per-device + per-member monotonic read receipt). See HTTP.md for field semantics.",
         "responses": {
           "200": {
-            "description": "ok"
+            "description": "ok (per-device + per-member monotonic read receipt)"
           },
           "201": {
             "description": "Created"
@@ -629,8 +2235,97 @@
           "404": {
             "description": "Not found"
           },
+          "409": {
+            "description": "Conflict"
+          },
+          "413": {
+            "description": "Payload or quota limit exceeded"
+          },
+          "415": {
+            "description": "Unsupported media type"
+          },
+          "422": {
+            "description": "Blocked by security scanner"
+          },
+          "423": {
+            "description": "Device locked"
+          },
           "429": {
             "description": "Too many requests"
+          },
+          "503": {
+            "description": "Integration unavailable or disabled"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/conversations/{id}/typing": {
+      "post": {
+        "summary": "POST /conversations/{id}/typing",
+        "description": "Request: {}. Result: ok (ephemeral rate-limited WS hint; never persisted). See HTTP.md for field semantics.",
+        "responses": {
+          "200": {
+            "description": "ok (ephemeral rate-limited WS hint; never persisted)"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "409": {
+            "description": "Conflict"
+          },
+          "413": {
+            "description": "Payload or quota limit exceeded"
+          },
+          "415": {
+            "description": "Unsupported media type"
+          },
+          "422": {
+            "description": "Blocked by security scanner"
+          },
+          "423": {
+            "description": "Device locked"
+          },
+          "429": {
+            "description": "Too many requests"
+          },
+          "503": {
+            "description": "Integration unavailable or disabled"
           }
         },
         "security": [
@@ -662,10 +2357,10 @@
     "/conversations/{id}/upload": {
       "post": {
         "summary": "POST /conversations/{id}/upload",
-        "description": "Request: name,client_id query; raw body ≤10 MiB. Result: message. See HTTP.md for field semantics.",
+        "description": "Request: name,client_id,kind?,duration_ms? query; raw body <=10 MiB. Result: message (201, or 200 on duplicate client_id; magic-byte + scanner + org quota enforced). See HTTP.md for field semantics.",
         "responses": {
           "200": {
-            "description": "message"
+            "description": "message (201, or 200 on duplicate client_id; magic-byte + scanner + org quota enforced)"
           },
           "201": {
             "description": "Created"
@@ -682,8 +2377,26 @@
           "404": {
             "description": "Not found"
           },
+          "409": {
+            "description": "Conflict"
+          },
+          "413": {
+            "description": "Payload or quota limit exceeded"
+          },
+          "415": {
+            "description": "Unsupported media type"
+          },
+          "422": {
+            "description": "Blocked by security scanner"
+          },
+          "423": {
+            "description": "Device locked"
+          },
           "429": {
             "description": "Too many requests"
+          },
+          "503": {
+            "description": "Integration unavailable or disabled"
           }
         },
         "security": [
@@ -699,26 +2412,9 @@
             "schema": {
               "type": "string"
             }
-          },
-          {
-            "name": "name",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "client_id",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
           }
         ],
         "requestBody": {
-          "required": true,
           "content": {
             "application/octet-stream": {
               "schema": {
@@ -730,13 +2426,13 @@
         }
       }
     },
-    "/attachments/{id}": {
-      "get": {
-        "summary": "GET /attachments/{id}",
-        "description": "Request: -. Result: private binary download. See HTTP.md for field semantics.",
+    "/conversations/{id}/meet": {
+      "post": {
+        "summary": "POST /conversations/{id}/meet",
+        "description": "Request: {}. Result: url,room_id (32-char hex compatible with Maia Meet),warning. See HTTP.md for field semantics.",
         "responses": {
           "200": {
-            "description": "private binary download"
+            "description": "url,room_id (32-char hex compatible with Maia Meet),warning"
           },
           "201": {
             "description": "Created"
@@ -753,8 +2449,228 @@
           "404": {
             "description": "Not found"
           },
+          "409": {
+            "description": "Conflict"
+          },
+          "413": {
+            "description": "Payload or quota limit exceeded"
+          },
+          "415": {
+            "description": "Unsupported media type"
+          },
+          "422": {
+            "description": "Blocked by security scanner"
+          },
+          "423": {
+            "description": "Device locked"
+          },
           "429": {
             "description": "Too many requests"
+          },
+          "503": {
+            "description": "Integration unavailable or disabled"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/conversations/{id}/remote-requests": {
+      "get": {
+        "summary": "GET /conversations/{id}/remote-requests",
+        "description": "Request: -. Result: recent Remote consent requests in conversation[]. See HTTP.md for field semantics.",
+        "responses": {
+          "200": {
+            "description": "recent Remote consent requests in conversation[]"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "409": {
+            "description": "Conflict"
+          },
+          "413": {
+            "description": "Payload or quota limit exceeded"
+          },
+          "415": {
+            "description": "Unsupported media type"
+          },
+          "422": {
+            "description": "Blocked by security scanner"
+          },
+          "423": {
+            "description": "Device locked"
+          },
+          "429": {
+            "description": "Too many requests"
+          },
+          "503": {
+            "description": "Integration unavailable or disabled"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "post": {
+        "summary": "POST /conversations/{id}/remote-requests",
+        "description": "Request: target_user_id,reason?. Result: request (201). See HTTP.md for field semantics.",
+        "responses": {
+          "200": {
+            "description": "request (201)"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "409": {
+            "description": "Conflict"
+          },
+          "413": {
+            "description": "Payload or quota limit exceeded"
+          },
+          "415": {
+            "description": "Unsupported media type"
+          },
+          "422": {
+            "description": "Blocked by security scanner"
+          },
+          "423": {
+            "description": "Device locked"
+          },
+          "429": {
+            "description": "Too many requests"
+          },
+          "503": {
+            "description": "Integration unavailable or disabled"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/attachments/{id}": {
+      "get": {
+        "summary": "GET /attachments/{id}",
+        "description": "Request: -. Result: private binary download (`application/octet-stream`, `Content-Disposition: attachment`; 404 if missing on disk). See HTTP.md for field semantics.",
+        "responses": {
+          "200": {
+            "description": "private binary download (`application/octet-stream`, `Content-Disposition: attachment`; 404 if missing on disk)"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "409": {
+            "description": "Conflict"
+          },
+          "413": {
+            "description": "Payload or quota limit exceeded"
+          },
+          "415": {
+            "description": "Unsupported media type"
+          },
+          "422": {
+            "description": "Blocked by security scanner"
+          },
+          "423": {
+            "description": "Device locked"
+          },
+          "429": {
+            "description": "Too many requests"
+          },
+          "503": {
+            "description": "Integration unavailable or disabled"
           }
         },
         "security": [
@@ -774,13 +2690,13 @@
         ]
       }
     },
-    "/conversations/{id}/meet": {
+    "/integrations/remote": {
       "post": {
-        "summary": "POST /conversations/{id}/meet",
-        "description": "Request: {}. Result: url,warning. See HTTP.md for field semantics.",
+        "summary": "POST /integrations/remote",
+        "description": "Request: address (9-digit Remote ID, spaces/hyphens accepted). Result: url,address,warning. See HTTP.md for field semantics.",
         "responses": {
           "200": {
-            "description": "url,warning"
+            "description": "url,address,warning"
           },
           "201": {
             "description": "Created"
@@ -797,23 +2713,31 @@
           "404": {
             "description": "Not found"
           },
+          "409": {
+            "description": "Conflict"
+          },
+          "413": {
+            "description": "Payload or quota limit exceeded"
+          },
+          "415": {
+            "description": "Unsupported media type"
+          },
+          "422": {
+            "description": "Blocked by security scanner"
+          },
+          "423": {
+            "description": "Device locked"
+          },
           "429": {
             "description": "Too many requests"
+          },
+          "503": {
+            "description": "Integration unavailable or disabled"
           }
         },
         "security": [
           {
             "session": []
-          }
-        ],
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
           }
         ],
         "requestBody": {
@@ -827,13 +2751,13 @@
         }
       }
     },
-    "/integrations/remote": {
-      "post": {
-        "summary": "POST /integrations/remote",
-        "description": "Request: address (Remote ID). Result: url. See HTTP.md for field semantics.",
+    "/integrations/chat/history": {
+      "get": {
+        "summary": "GET /integrations/chat/history",
+        "description": "Request: -. Result: caller's private AI history (last 30, strictly user-scoped). See HTTP.md for field semantics.",
         "responses": {
           "200": {
-            "description": "url"
+            "description": "caller's private AI history (last 30, strictly user-scoped)"
           },
           "201": {
             "description": "Created"
@@ -850,33 +2774,92 @@
           "404": {
             "description": "Not found"
           },
+          "409": {
+            "description": "Conflict"
+          },
+          "413": {
+            "description": "Payload or quota limit exceeded"
+          },
+          "415": {
+            "description": "Unsupported media type"
+          },
+          "422": {
+            "description": "Blocked by security scanner"
+          },
+          "423": {
+            "description": "Device locked"
+          },
           "429": {
             "description": "Too many requests"
+          },
+          "503": {
+            "description": "Integration unavailable or disabled"
           }
         },
         "security": [
           {
             "session": []
           }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object"
-              }
-            }
+        ]
+      },
+      "delete": {
+        "summary": "DELETE /integrations/chat/history",
+        "description": "Request: -. Result: ok (clears caller's private AI history). See HTTP.md for field semantics.",
+        "responses": {
+          "200": {
+            "description": "ok (clears caller's private AI history)"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "409": {
+            "description": "Conflict"
+          },
+          "413": {
+            "description": "Payload or quota limit exceeded"
+          },
+          "415": {
+            "description": "Unsupported media type"
+          },
+          "422": {
+            "description": "Blocked by security scanner"
+          },
+          "423": {
+            "description": "Device locked"
+          },
+          "429": {
+            "description": "Too many requests"
+          },
+          "503": {
+            "description": "Integration unavailable or disabled"
           }
-        }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
       }
     },
     "/integrations/chat": {
       "post": {
         "summary": "POST /integrations/chat",
-        "description": "Request: prompt. Result: answer. See HTTP.md for field semantics.",
+        "description": "Request: prompt,save_history?. Result: answer (non-streaming, `rag_enabled: false`). See HTTP.md for field semantics.",
         "responses": {
           "200": {
-            "description": "answer"
+            "description": "answer (non-streaming, `rag_enabled: false`)"
           },
           "201": {
             "description": "Created"
@@ -893,8 +2876,87 @@
           "404": {
             "description": "Not found"
           },
+          "409": {
+            "description": "Conflict"
+          },
+          "413": {
+            "description": "Payload or quota limit exceeded"
+          },
+          "415": {
+            "description": "Unsupported media type"
+          },
+          "422": {
+            "description": "Blocked by security scanner"
+          },
+          "423": {
+            "description": "Device locked"
+          },
           "429": {
             "description": "Too many requests"
+          },
+          "503": {
+            "description": "Integration unavailable or disabled"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/integrations/chat/stream": {
+      "post": {
+        "summary": "POST /integrations/chat/stream",
+        "description": "Request: prompt,save_history?. Result: SSE `text/event-stream` (`data: {\"delta\":\"...\"}` + `data: [DONE]`, `rag_enabled: false`). See HTTP.md for field semantics.",
+        "responses": {
+          "200": {
+            "description": "SSE `text/event-stream` (`data: {\"delta\":\"...\"}` + `data: [DONE]`, `rag_enabled: false`)"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "409": {
+            "description": "Conflict"
+          },
+          "413": {
+            "description": "Payload or quota limit exceeded"
+          },
+          "415": {
+            "description": "Unsupported media type"
+          },
+          "422": {
+            "description": "Blocked by security scanner"
+          },
+          "423": {
+            "description": "Device locked"
+          },
+          "429": {
+            "description": "Too many requests"
+          },
+          "503": {
+            "description": "Integration unavailable or disabled"
           }
         },
         "security": [
@@ -916,10 +2978,10 @@
     "/integrations/rag": {
       "post": {
         "summary": "POST /integrations/rag",
-        "description": "Request: not supported. Result: 503. See HTTP.md for field semantics.",
+        "description": "Request: not supported. Result: 503 (disabled until document ACL enforcement is verified). See HTTP.md for field semantics.",
         "responses": {
           "200": {
-            "description": "503"
+            "description": "503 (disabled until document ACL enforcement is verified)"
           },
           "201": {
             "description": "Created"
@@ -936,8 +2998,26 @@
           "404": {
             "description": "Not found"
           },
+          "409": {
+            "description": "Conflict"
+          },
+          "413": {
+            "description": "Payload or quota limit exceeded"
+          },
+          "415": {
+            "description": "Unsupported media type"
+          },
+          "422": {
+            "description": "Blocked by security scanner"
+          },
+          "423": {
+            "description": "Device locked"
+          },
           "429": {
             "description": "Too many requests"
+          },
+          "503": {
+            "description": "Integration unavailable or disabled"
           }
         },
         "security": [

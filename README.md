@@ -1,7 +1,7 @@
 # Maia Work
 **Internal communication for teams — messages, people, collaboration and Maia intelligence.**
 
-Initial engineering release 0.1.0 (pre-production pilot candidate), prepared for EcoSystem. One responsive HTML/CSS/JavaScript PWA, Node.js 24, SQLite WAL and WebSocket. No Meta, WhatsApp or proprietary mobile account required. English engineering documentation; Portuguese initial UI.
+Pilot-ready release **0.3.0** (P0 + P1 + P2 + v0.3 roadmap capabilities), prepared for EcoSystem. One responsive HTML/CSS/JavaScript PWA (light & dark themes), Node.js 24, SQLite WAL with versioned migrations (`v1 → v3`), and WebSocket. No Meta, WhatsApp, or proprietary mobile account required. English engineering documentation; Portuguese UI.
 
 ## Quick start (macOS/Linux/Windows with Node 24)
 ```sh
@@ -10,40 +10,41 @@ cp .env.example .env
 npm run bootstrap -- "EcoSystem" "Administrador" admin@example.com
 npm start
 ```
-Open http://127.0.0.1:3085 and enter the CLI activation code within 15 minutes. Under Settings → Administration, create a second employee; enter their code in a different browser profile. Select Contacts → Conversar, or create a group. For a phone or another PC, configure HTTPS with the actual origin before use. Do NOT change HOST to a public address while in HTTP development mode.
+Open `http://127.0.0.1:3085` and enter the CLI activation code within 15 minutes. Under **Configurações → Administração**, create a second employee and copy their code; enter it in a different browser profile. Select **Contatos → Conversar**, or create and manage a group. For a phone or another PC, configure HTTPS with the actual origin before use. Do NOT change `HOST` to a public address while in HTTP development mode.
 
 ```sh
-npm test
+npm test           # 24 integration, security, feature, load & upstream contract tests
+npm run test:e2e   # Real headless Chromium desktop + mobile E2E test
+npm run migrate    # Run pending SQLite schema migrations explicitly
+npm run retention  # Enforce per-org retention_days & clean orphan files (supports --dry-run)
 ```
 
-## Implemented / not implemented
+## Implemented / roadmap status
 |Area|Status|
 |---|---|
-|Initial enrollment, hashed single-use code, 30-day HttpOnly cookie, unique 9-digit user ID, devices and revocation|Implemented|
-|Company boundary, contact directory, admin enrollment and disable, fixed group membership|Implemented|
-|Durable text, upload/download of allowlisted files ≤10 MiB, idempotent server requests, history and unread/read watermark|Implemented|
-|WebSocket notifications, reconnect, online status (contact directory)|Implemented|
-|PWA with public shell cache; offline message queue and background push|Shell implemented; offline messaging and push pending|
-|Maia Meet room link and chat share; Remote consent flow via external app|URL adapters; no direct call signaling or native control implemented here|
-|Maia Chat API|Optional one-question assistant, non-streaming; no persistent AI history|
-|Maia RAG|Disabled interface (503); ACL integration required|
-|Audio message recorder, editable group membership, explicit delivery ACK, edit/delete, search, E2EE, multi-instance|Roadmap|
-|Production certification|Not done; review SECURITY.md and pilot checklist|
+|Enrollment, hashed single-use 15-min code, 30-day HttpOnly cookie, session rotation, unique 9-digit Work ID, devices & revocation|Implemented|
+|Shared-PC screen lock (optional scrypt PIN, inactivity auto-lock, server-side `423 Locked` + WS close)|Implemented|
+|Company boundary, contact directory with live presence, admin create/disable/reactivate/role management, org quotas & audit log (JSON + CSV)|Implemented|
+|Editable group membership (rename, add/remove members, leave, owner auto-promotion, immediate access revocation)|Implemented|
+|Durable text, replies/quotes, edits, soft delete (with physical attachment purge), upload/download of allowlisted files ≤10 MiB, attachment scanner (heuristics + optional `SCANNER_CMD`), idempotent requests & client retry queue|Implemented|
+|Audio message recorder (`MediaRecorder`), safe authenticated Blob audio & image previews (downloads remain `application/octet-stream`)|Implemented|
+|Per-device delivery & read receipts (`delivered_count`, `read_count`), cursor replay (`?after=`), backward pagination (`?before=` + `X-Has-More`), typing indicators, scoped message search|Implemented|
+|Versioned SQLite migrations (`v1 → v3`), retention pruning CLI, verified `backup.sh` & `restore.sh` scripts, concurrency/load benchmark (p50/p95)|Implemented|
+|Responsive light/dark PWA with public shell cache (`sw.js`) & opt-in privacy-safe browser notifications|Implemented; background Web Push (closed browser) pending|
+|Maia Meet call invitations (ringing/accept/decline/missed/ended + 32-char room ID matching upstream contract)|Implemented + pinned contract tests|
+|Maia Remote workstation binding & strict target-only in-chat consent handoff (`/?connect=`)|Implemented + pinned contract tests|
+|Maia Chat API (non-streaming + SSE streaming, opt-in manual message prefill, private per-user history, `rag_enabled: false`)|Implemented + mocked SSE contract tests|
+|Maia RAG|Explicitly disabled (`503`); see [docs/RAG-ACL-DESIGN.md](docs/RAG-ACL-DESIGN.md)|
+|Web Push (closed browser), E2EE, multi-instance Postgres/Redis/object storage|Roadmap (P3)|
+|Production certification|Not done; review [SECURITY.md](SECURITY.md) and [docs/PILOT.md](docs/PILOT.md)|
 
 ## Structure
-- `client/`: web/PWA (no framework).
-- `server/`: HTTP, SQLite, auth, messages, uploads, upstream adapters.
-- `tests/`: real HTTP/WS integration and mocked upstream contract tests.
-- `contracts/`: HTTP and event contracts.
-- `deploy/`: Nginx, systemd, backup and Maia Edge guidance.
-- `docs/`: design, audit, pilot, commercial roadmap and ADRs.
+- `client/`: responsive zero-framework PWA (`index.html`, `theme.js`, `style.css`, `app.js`, `sw.js`).
+- `server/`: HTTP/WS server, versioned SQLite migrations, identity/PIN, magic-byte & scanner, retention, upstream adapters.
+- `tests/`: real HTTP/WS integration, P0 security, P1 features, P2 upstream contracts, v3 features, concurrency/load benchmark, and headless Chromium E2E.
+- `contracts/`: HTTP, OpenAPI 3.1, and AsyncAPI WebSocket contracts.
+- `deploy/`: Nginx, systemd, verified backup/restore scripts, and Maia Edge guidance.
+- `docs/`: architecture, upstream audit, pilot checklist, validation record, RAG ACL design, and ADRs.
 
-Start with [AGENTS.md](AGENTS.md), [Architecture](docs/ARCHITECTURE.md), [Upstream audit](docs/UPSTREAM-AUDIT.md), [Pilot](docs/PILOT.md), [Security](SECURITY.md), [Roadmap](ROADMAP.md).
-The source is a new repository candidate; no GitHub repository has been created or modified. Review Apache-2.0 attribution and project publication terms before pushing.
-
-```sh
-git init -b main
-git add .
-git commit -m "Initial Maia Work MVP"
-# gh repo create souzamonteiro/maia-work --private --source=. --remote=origin --push
-```
+Start with [AGENTS.md](AGENTS.md), [Architecture](docs/ARCHITECTURE.md), [Upstream audit](docs/UPSTREAM-AUDIT.md), [Pilot](docs/PILOT.md), [Security](SECURITY.md), [Validation](docs/VALIDATION.md), [Roadmap](ROADMAP.md).
+Review Apache-2.0 attribution ([NOTICE](NOTICE)) and project publication terms before pushing.
