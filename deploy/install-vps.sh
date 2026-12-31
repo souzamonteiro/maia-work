@@ -15,6 +15,7 @@ DOMAIN="work.maiaplatform.org"
 UPSTREAM="10.77.0.2:3085"
 EMAIL=""
 DRY_RUN=0
+FORCE=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -28,6 +29,7 @@ while [[ $# -gt 0 ]]; do
       [[ $# -ge 2 ]] || { echo "Missing value for --email" >&2; exit 1; }
       EMAIL="$2"; shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
+    --force) FORCE=1; shift ;;
     *) echo "Unknown argument: $1" >&2; exit 1 ;;
   esac
 done
@@ -39,6 +41,12 @@ WEBROOT="/var/www/certbot"
 CERT_DIR="/etc/letsencrypt/live/${DOMAIN}"
 FULLCHAIN="${CERT_DIR}/fullchain.pem"
 PRIVKEY="${CERT_DIR}/privkey.pem"
+
+if [[ -f "${SITE_AVAIL}" ]] && ! grep -q '^# Managed by maia-work install-vps.sh' "${SITE_AVAIL}" && [[ "${FORCE}" -ne 1 ]]; then
+  echo "ERROR: ${SITE_AVAIL} already exists and is not managed by maia-work." >&2
+  echo "Refusing to overwrite another service's vhost. Check --domain or pass --force if intentional." >&2
+  exit 1
+fi
 
 echo "Checking Maia Work backend health at http://${UPSTREAM}/api/health ..."
 if [[ "${DRY_RUN}" -eq 0 ]]; then
@@ -63,6 +71,7 @@ EOF
 
 write_http_acme_vhost() {
   cat > "${SITE_AVAIL}" <<EOF
+# Managed by maia-work install-vps.sh
 server {
     listen 80;
     listen [::]:80;
@@ -81,6 +90,7 @@ EOF
 
 write_https_vhost() {
   cat > "${SITE_AVAIL}" <<EOF
+# Managed by maia-work install-vps.sh
 server {
     listen 80;
     listen [::]:80;
@@ -96,8 +106,9 @@ server {
 }
 
 server {
-    listen 443 ssl http2;
-    listen [::]:443 ssl http2;
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    http2 on;
     server_name ${DOMAIN};
 
     ssl_certificate ${FULLCHAIN};
