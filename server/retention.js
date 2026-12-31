@@ -1,4 +1,4 @@
-import { readdirSync, unlinkSync, existsSync } from 'node:fs';
+import { readdirSync, unlinkSync, existsSync, realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { openDb, transaction } from './db.js';
@@ -102,7 +102,7 @@ export function pruneRetention(db, filesDir, { now = Date.now(), dryRun = false 
   return summary;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const dryRun = process.argv.includes('--dry-run');
   const db = openDb(process.env.DB_PATH || 'data/work.sqlite');
   const filesDir = process.env.FILES_PATH || 'data/files';

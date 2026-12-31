@@ -227,9 +227,21 @@ systemctl daemon-reload
 systemctl enable maia-work
 systemctl restart maia-work
 
-sleep 1
-curl -fsS --max-time 5 "http://${HOST}:${PORT}/api/health"
-echo ""
+HEALTH_OK=0
+for _ in $(seq 1 15); do
+  if HEALTH_OUT="$(curl -fsS --max-time 2 "http://${HOST}:${PORT}/api/health" 2>/dev/null)"; then
+    echo "${HEALTH_OUT}"
+    HEALTH_OK=1
+    break
+  fi
+  sleep 0.4
+done
+
+if [[ "${HEALTH_OK}" -ne 1 ]]; then
+  echo "ERROR: Maia Work failed health check at http://${HOST}:${PORT}/api/health" >&2
+  journalctl -u maia-work -n 25 --no-pager >&2 || true
+  exit 1
+fi
 echo "Maia Work installed at ${RELEASE_DIR} and listening on http://${HOST}:${PORT}"
 echo "Next step — issue first admin activation code:"
 echo "  sudo -u ${SERVICE_USER} env DB_PATH=${DATA_DIR}/work.sqlite ${EXEC_NODE} ${INSTALL_ROOT}/current/server/bootstrap.js \"EcoSystem\" \"Administrador\" admin@maiaplatform.org"

@@ -7,12 +7,13 @@ import {
   writeFileSync,
   readdirSync,
   unlinkSync,
-  chmodSync
+  chmodSync,
+  symlinkSync
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { once } from 'node:events';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { WebSocket } from 'ws';
 import { createApp } from '../server/index.js';
@@ -575,4 +576,45 @@ test('P0: shared-PC lock (PIN, 423 Locked, WS blocked, wrong PIN rate-limit, unl
   // Correct PIN unlocks -> 200 and conversations accessible again
   assert.equal((await req('/api/device/unlock', 'POST', { pin: '2468' }, A)).status, 200);
   assert.equal((await req('/api/conversations', 'GET', undefined, A)).status, 200);
+});
+
+test('P0: server/index.js starts and serves /api/health when launched via symlinked release path', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'maia-work-symlink-'));
+  const linkDir = join(dir, 'current');
+  symlinkSync(resolve('.'), linkDir);
+  const port = 32850 + Math.floor(Math.random() * 400);
+  const proc = spawn(process.execPath, [join(linkDir, 'server', 'index.js')], {
+    env: {
+      ...process.env,
+      DB_PATH: join(dir, 'work.sqlite'),
+      FILES_PATH: join(dir, 'files'),
+      HOST: '127.0.0.1',
+      PORT: String(port),
+      PUBLIC_ORIGIN: `http://127.0.0.1:${port}`,
+      DEV_HTTP: '1'
+    },
+    stdio: ['ignore', 'pipe', 'pipe']
+  });
+  t.after(async () => {
+    proc.kill('SIGTERM');
+    if (proc.exitCode === null) await once(proc, 'exit');
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  let healthy = false;
+  for (let i = 0; i < 40; i++) {
+    try {
+      const r = await fetch(`http://127.0.0.1:${port}/api/health`);
+      if (r.ok) {
+        const j = await r.json();
+        assert.equal(j.status, 'ok');
+        healthy = true;
+        break;
+      }
+    } catch {
+      // retry
+    }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.equal(healthy, true, 'Server must start and listen even when invoked through a symlink');
 });
