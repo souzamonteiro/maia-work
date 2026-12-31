@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Maia Work HTTP API",
-    "version": "0.4.0",
-    "description": "Maia Work v0.4.0 route inventory; field-level semantics in HTTP.md."
+    "version": "0.5.0",
+    "description": "Maia Work v0.5.0 route inventory; field-level semantics in HTTP.md."
   },
   "servers": [
     {
@@ -588,13 +588,306 @@
         }
       }
     },
+    "/org": {
+      "get": {
+        "summary": "GET /org",
+        "description": "Request: -. Result: company profile (name,cnpj,email,phone,website,address_line,description). See HTTP.md for field semantics.",
+        "responses": {
+          "200": {
+            "description": "company profile (name,cnpj,email,phone,website,address_line,description)"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "409": {
+            "description": "Conflict"
+          },
+          "429": {
+            "description": "Too many requests"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/admin/org": {
+      "patch": {
+        "summary": "PATCH /admin/org",
+        "description": "Request: name?,cnpj?,email?,phone?,website?,address_line?,description?. Result: updated company profile (admin only). See HTTP.md for field semantics.",
+        "responses": {
+          "200": {
+            "description": "updated company profile (admin only)"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "409": {
+            "description": "Conflict"
+          },
+          "429": {
+            "description": "Too many requests"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/integrations": {
+      "get": {
+        "summary": "GET /admin/integrations",
+        "description": "Request: -. Result: meet_url,remote_url,chat_url,chat_model,has_chat_token,rag (admin only; token never returned). See HTTP.md for field semantics.",
+        "responses": {
+          "200": {
+            "description": "meet_url,remote_url,chat_url,chat_model,has_chat_token,rag (admin only; token never returned)"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "409": {
+            "description": "Conflict"
+          },
+          "429": {
+            "description": "Too many requests"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      },
+      "patch": {
+        "summary": "PATCH /admin/integrations",
+        "description": "Request: meet_url?,remote_url?,chat_url?,chat_model?,chat_token?,clear_chat_token?. Result: updated integrations + dynamic CSP `frame-src` (admin only). See HTTP.md for field semantics.",
+        "responses": {
+          "200": {
+            "description": "updated integrations + dynamic CSP `frame-src` (admin only)"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "409": {
+            "description": "Conflict"
+          },
+          "429": {
+            "description": "Too many requests"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/integrations/chat-models": {
+      "get": {
+        "summary": "GET /admin/integrations/chat-models",
+        "description": "Request: chat_url?. Result: available models from Maia Chat `GET /v1/models` (admin only). See HTTP.md for field semantics.",
+        "responses": {
+          "200": {
+            "description": "available models from Maia Chat `GET /v1/models` (admin only)"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "409": {
+            "description": "Conflict"
+          },
+          "429": {
+            "description": "Too many requests"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/assistant/conversation": {
+      "post": {
+        "summary": "POST /assistant/conversation",
+        "description": "Request: {}. Result: opens/creates private DM with org's `Maia IA` bot user (201). See HTTP.md for field semantics.",
+        "responses": {
+          "200": {
+            "description": "opens/creates private DM with org's `Maia IA` bot user (201)"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "409": {
+            "description": "Conflict"
+          },
+          "429": {
+            "description": "Too many requests"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/meet/instant": {
+      "post": {
+        "summary": "POST /meet/instant",
+        "description": "Request: {}. Result: ad-hoc Maia Meet room url,room_id (32-char hex),warning. See HTTP.md for field semantics.",
+        "responses": {
+          "200": {
+            "description": "ad-hoc Maia Meet room url,room_id (32-char hex),warning"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "409": {
+            "description": "Conflict"
+          },
+          "429": {
+            "description": "Too many requests"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
     "/contacts": {
       "get": {
         "summary": "GET /contacts",
-        "description": "Request: -. Result: id,name,address,department,online[]. See HTTP.md for field semantics.",
+        "description": "Request: -. Result: id,name,address,department,is_bot,online[] (includes `Maia IA` when Chat configured). See HTTP.md for field semantics.",
         "responses": {
           "200": {
-            "description": "id,name,address,department,online[]"
+            "description": "id,name,address,department,is_bot,online[] (includes `Maia IA` when Chat configured)"
           },
           "201": {
             "description": "Created"
@@ -2225,6 +2518,62 @@
         "responses": {
           "200": {
             "description": "url,room_id (32-char hex compatible with Maia Meet),warning"
+          },
+          "201": {
+            "description": "Created"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Forbidden"
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "409": {
+            "description": "Conflict"
+          },
+          "429": {
+            "description": "Too many requests"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/conversations/{id}/assistant-reply": {
+      "post": {
+        "summary": "POST /conversations/{id}/assistant-reply",
+        "description": "Request: {}. Result: SSE stream of Maia IA reply inside caller's private Maia IA DM; commits durable bot message (`rag_enabled: false`). See HTTP.md for field semantics.",
+        "responses": {
+          "200": {
+            "description": "SSE stream of Maia IA reply inside caller's private Maia IA DM; commits durable bot message (`rag_enabled: false`)"
           },
           "201": {
             "description": "Created"

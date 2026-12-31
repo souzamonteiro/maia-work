@@ -320,21 +320,27 @@ async function run() {
       'Mobile sees edited message'
     );
 
-    // 6c. Admin starts Maia Meet call -> Mobile sees incoming call banner and declines cleanly
+    // 6c. Admin starts integrated Maia Meet conference -> Admin sees embedded conference panel; Mobile sees incoming call banner and declines cleanly
     await cdp.eval(sessA, 'document.getElementById("meet").click()');
     await cdp.waitFor(
       sessA,
-      '[...document.querySelectorAll("#dialogBody button")].some(b => b.textContent.includes("Chamar com vídeo"))',
+      '[...document.querySelectorAll("#dialogBody button")].some(b => b.textContent.includes("Conferência com vídeo"))',
       8000,
       'Meet call modal visible'
     );
     await cdp.eval(
       sessA,
       `(() => {
-        window.open = () => null;
-        [...document.querySelectorAll('#dialogBody button')].find(b => b.textContent.includes('Chamar com vídeo')).click();
+        [...document.querySelectorAll('#dialogBody button')].find(b => b.textContent.includes('Conferência com vídeo')).click();
       })()`
     );
+    await cdp.waitFor(
+      sessA,
+      'document.getElementById("conferencePanel")?.hidden === false && document.getElementById("meetFrame").src.includes("meet.example")',
+      8000,
+      'Admin embedded Maia Meet conference visible'
+    );
+    await cdp.eval(sessA, 'document.getElementById("confMinimizeBtn").click()');
     await cdp.waitFor(
       sessB,
       'document.getElementById("callBanner")?.hidden === false && document.getElementById("callBanner").textContent.includes("ligando")',
@@ -351,6 +357,40 @@ async function run() {
       8000,
       'Call banner cleared after decline'
     );
+
+    // 6d. Admin edits company details in Settings and opens sidebar Suporte (Maia Remote) hub
+    await cdp.eval(sessA, 'document.getElementById("settings").click()');
+    await cdp.waitFor(
+      sessA,
+      'document.querySelector("#dialogBody input[name=cnpj]")',
+      8000,
+      'Company profile form in Settings'
+    );
+    await cdp.eval(
+      sessA,
+      `(() => {
+        const nameInput = document.querySelector('#dialogBody input[name=name]');
+        nameInput.value = 'EcoSystem Brasil';
+        document.querySelector('#dialogBody input[name=cnpj]').value = '11.222.333/0001-44';
+        [...document.querySelectorAll('#dialogBody button')].find(b => b.textContent.includes('Salvar dados da empresa')).click();
+      })()`
+    );
+    await cdp.waitFor(
+      sessA,
+      'document.getElementById("org").textContent === "EcoSystem Brasil"',
+      8000,
+      'Sidebar org name updated live'
+    );
+    await cdp.eval(sessA, 'document.getElementById("close").click()');
+
+    await cdp.eval(sessA, 'document.getElementById("sidebarRemote").click()');
+    await cdp.waitFor(
+      sessA,
+      'document.getElementById("dialog").open && document.getElementById("dialogTitle").textContent.includes("Maia Remote")',
+      8000,
+      'Sidebar Maia Remote hub opens'
+    );
+    await cdp.eval(sessA, 'document.getElementById("close").click()');
 
     // 7. Scoped Search finds the sent message on Desktop
     await cdp.eval(sessA, 'document.getElementById("globalSearch").click()');

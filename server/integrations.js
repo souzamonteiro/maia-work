@@ -2,6 +2,24 @@ import { randomBytes } from 'node:crypto';
 
 const MAX_ANSWER_CHARS = 24_000;
 
+export function validateServiceUrl(value, { allowEmpty = false } = {}) {
+  const trimmed = typeof value === 'string' ? value.trim() : '';
+  if (!trimmed) {
+    if (allowEmpty) return '';
+    throw Object.assign(Error('Integração não configurada'), { status: 503 });
+  }
+  let url;
+  try {
+    url = new URL(trimmed);
+  } catch {
+    throw Object.assign(Error('URL de integração inválida'), { status: 400 });
+  }
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
+    throw Object.assign(Error('URL de integração inválida'), { status: 400 });
+  }
+  return url.href;
+}
+
 function serviceUrl(value) {
   if (!value) {
     throw Object.assign(Error('Integração não configurada'), { status: 503 });
@@ -44,23 +62,35 @@ export function remoteInvite(env, rawAddress) {
   return url.href;
 }
 
-function buildChatRequest(env, prompt, { stream }) {
+function buildChatHeaders(env) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (env.CHAT_TOKEN) {
+    headers.Authorization = 'Bearer ' + env.CHAT_TOKEN;
+  }
+  return headers;
+}
+
+function buildChatRequest(env, messagesOrPrompt, { stream }) {
   const url = serviceUrl(env.CHAT_URL);
   url.pathname = url.pathname.replace(/\/$/, '') + '/v1/chat/completions';
   url.search = '';
-  if (!env.CHAT_MODEL || !env.CHAT_TOKEN) {
-    throw Object.assign(Error('Maia Chat exige modelo e credencial'), { status: 503 });
+  const model = (env.CHAT_MODEL || '').trim();
+  if (!model) {
+    throw Object.assign(Error('Maia Chat exige um modelo configurado (ex.: qwen2.5:3b)'), {
+      status: 503
+    });
   }
-  // Never share conversation history automatically; upstream RAG is deployment-wide, not ACL-aware.
+  const messages = Array.isArray(messagesOrPrompt)
+    ? messagesOrPrompt
+    : [{ role: 'user', content: String(messagesOrPrompt) }];
+
+  // Never share coworker conversation history automatically; upstream RAG is deployment-wide, not ACL-aware.
   return {
     url,
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: 'Bearer ' + env.CHAT_TOKEN
-    },
+    headers: buildChatHeaders(env),
     body: JSON.stringify({
-      model: env.CHAT_MODEL,
-      messages: [{ role: 'user', content: prompt }],
+      model,
+      messages,
       stream: Boolean(stream),
       rag_enabled: false,
       max_tokens: 1024
@@ -73,8 +103,31 @@ function combineSignals(timeoutMs, externalSignal) {
   return externalSignal ? AbortSignal.any([timeoutSignal, externalSignal]) : timeoutSignal;
 }
 
-export async function askMaia(env, prompt, { signal } = {}) {
-  const req = buildChatRequest(env, prompt, { stream: false });
+/**
+ * Queries GET /v1/models on Maia Chat to list available models for admin configuration.
+ */
+export async function listMaiaModels(env) {
+  const url = serviceUrl(env.CHAT_URL);
+  url.pathname = url.pathname.replace(/\/$/, '') + '/v1/models';
+  url.search = '';
+  const headers = {};
+  if (env.CHAT_TOKEN) headers.Authorization = 'Bearer ' + env.CHAT_TOKEN;
+  const res = await fetch(url, {
+    method: 'GET',
+    redirect: 'error',
+    headers,
+    signal: AbortSignal.timeout(10_000)
+  });
+  if (!res.ok) {
+    throw Object.assign(Error('Não foi possível consultar modelos no Maia Chat'), { status: 502 });
+  }
+  const json = await res.json();
+  const data = Array.isArray(json?.data) ? json.data : [];
+  return data.map((m) => String(m.id || '')).filter(Boolean);
+}
+
+export async function askMaia(env, messagesOrPrompt, { signal } = {}) {
+  const req = buildChatRequest(env, messagesOrPrompt, { stream: false });
   const res = await fetch(req.url, {
     method: 'POST',
     redirect: 'error',
@@ -94,11 +147,11 @@ export async function askMaia(env, prompt, { signal } = {}) {
 }
 
 /**
- * Streams a single explicit user prompt to Maia Chat (/v1/chat/completions with stream:true,
- * rag_enabled:false) and invokes onDelta(text) for each content token chunk.
+ * Streams an explicit prompt or private Maia IA DM message list to Maia Chat
+ * (/v1/chat/completions with stream:true, rag_enabled:false) and invokes onDelta(text).
  */
-export async function streamMaia(env, prompt, { signal, onDelta } = {}) {
-  const req = buildChatRequest(env, prompt, { stream: true });
+export async function streamMaia(env, messagesOrPrompt, { signal, onDelta } = {}) {
+  const req = buildChatRequest(env, messagesOrPrompt, { stream: true });
   const res = await fetch(req.url, {
     method: 'POST',
     redirect: 'error',
@@ -112,7 +165,6 @@ export async function streamMaia(env, prompt, { signal, onDelta } = {}) {
 
   const contentType = res.headers.get('content-type') || '';
   if (contentType.includes('application/json')) {
-    // Graceful fallback if upstream answered non-streaming JSON
     const result = await res.json();
     const answer = result.choices?.[0]?.message?.content;
     if (typeof answer !== 'string') {

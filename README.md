@@ -1,7 +1,7 @@
 # Maia Work
 **Internal communication for teams — messages, people, collaboration and Maia intelligence.**
 
-Pilot-ready release **0.4.0** (P0 + P1 + P2 + v0.3/v0.4 roadmap capabilities), prepared for EcoSystem. One responsive HTML/CSS/JavaScript PWA (light & dark themes), Node.js 24, SQLite WAL with versioned migrations (`v1 → v4`), and WebSocket. Zero-CLI web onboarding (first-run company setup + self-service employee access requests with live 1-click admin approval and optional SMTP notifications). No Meta, WhatsApp, or proprietary mobile account required. English engineering documentation; Portuguese UI.
+Pilot-ready release **0.5.0** (P0 + P1 + P2 + v0.3/v0.4/v0.5 ecosystem integration), prepared for EcoSystem. One responsive HTML/CSS/JavaScript PWA (light & dark themes), Node.js 24, SQLite WAL with versioned migrations (`v1 → v5`), and WebSocket. Zero-CLI web onboarding (first-run company setup + self-service employee access requests with live 1-click admin approval and optional SMTP notifications), **Maia IA as a real assistant contact/chat**, **embedded Maia Meet conference rooms**, **Maia Remote hub**, and **admin company/integrations editor**. No Meta, WhatsApp, or proprietary mobile account required. English engineering documentation; Portuguese UI.
 
 ## Quick start (macOS/Linux/Windows with Node 24)
 ```sh
@@ -12,7 +12,7 @@ npm start
 Open `http://127.0.0.1:3085` (or `https://work.maiaplatform.org` behind Nginx/Maia Edge) and complete **Configuração inicial da empresa** directly in the browser — no CLI required. Then open a second browser profile or phone, fill in full name, email, and phone under **Solicitar acesso**, and click **Aprovar** in the admin's real-time **Aprovações** banner: the new device automatically enters with its permanent 9-digit Maia ID. *(CLI `npm run bootstrap` and manual one-time codes remain available as fallback.)*
 
 ```sh
-npm test           # 27 integration, security, onboarding, load & upstream contract tests
+npm test           # 28 integration, security, onboarding, ecosystem, load & contract tests
 npm run test:e2e   # Real headless Chromium zero-CLI desktop + mobile E2E test
 npm run migrate    # Run pending SQLite schema migrations explicitly
 npm run retention  # Enforce per-org retention_days & clean orphan files (supports --dry-run)

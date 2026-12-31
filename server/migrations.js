@@ -8,7 +8,7 @@ function hasColumn(db, table, column) {
   return rows.some((row) => row.name === column);
 }
 
-export const LATEST_SCHEMA_VERSION = 4;
+export const LATEST_SCHEMA_VERSION = 5;
 
 export const MIGRATIONS = [
   {
@@ -210,6 +210,36 @@ export const MIGRATIONS = [
         );
         CREATE INDEX IF NOT EXISTS access_requests_org_status ON access_requests(org_id, status, created DESC);
       `);
+    }
+  },
+  {
+    version: 5,
+    name: 'org-profile-integrations-and-assistant-bot',
+    up(db) {
+      // Bot flag on users so Maia IA acts as a real contact/conversation without counting against human quotas
+      if (!hasColumn(db, 'users', 'is_bot')) {
+        db.exec('ALTER TABLE users ADD COLUMN is_bot INTEGER NOT NULL DEFAULT 0');
+      }
+
+      // Company profile metadata and admin-configurable integration endpoints in org_settings
+      const orgCols = [
+        ['cnpj', "TEXT NOT NULL DEFAULT ''"],
+        ['email', "TEXT NOT NULL DEFAULT ''"],
+        ['phone', "TEXT NOT NULL DEFAULT ''"],
+        ['website', "TEXT NOT NULL DEFAULT ''"],
+        ['address_line', "TEXT NOT NULL DEFAULT ''"],
+        ['description', "TEXT NOT NULL DEFAULT ''"],
+        ['meet_url', "TEXT NOT NULL DEFAULT ''"],
+        ['remote_url', "TEXT NOT NULL DEFAULT ''"],
+        ['chat_url', "TEXT NOT NULL DEFAULT ''"],
+        ['chat_model', "TEXT NOT NULL DEFAULT ''"],
+        ['chat_token', "TEXT NOT NULL DEFAULT ''"]
+      ];
+      for (const [col, def] of orgCols) {
+        if (!hasColumn(db, 'org_settings', col)) {
+          db.exec(`ALTER TABLE org_settings ADD COLUMN ${col} ${def}`);
+        }
+      }
     }
   }
 ];

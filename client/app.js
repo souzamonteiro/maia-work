@@ -17,6 +17,7 @@ const btn = (text, fn, cls) => {
 const THEME_KEY = 'maia_work_theme';
 const AUTOLOCK_KEY = 'maia_work_autolock_min';
 const NOTIFY_KEY = 'maia_work_notify';
+const MIC_KEY = 'maia_work_mic_id';
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 const AUDIO_MIMES = new Set(['audio/ogg', 'audio/mpeg', 'audio/webm', 'video/webm']);
 const IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
@@ -25,6 +26,8 @@ let me = null;
 let active = null;
 let conversations = [];
 let activeCalls = [];
+let activeConference = null; // { url, room_id, call_id, title }
+let assistantStreaming = null; // { cid, text, abort }
 let socket = null;
 let refreshTimer = null;
 let reconnectTimer = null;
@@ -60,8 +63,13 @@ let recordStartedAt = 0;
 let recordTimerHandle = null;
 let recordCancelled = false;
 
-const setStatus = (text) => {
-  $('status').textContent = text || '';
+const setStatus = (text, actionLabel = null, actionFn = null) => {
+  const s = $('status');
+  s.replaceChildren();
+  if (text) s.append(document.createTextNode(text));
+  if (actionLabel && actionFn) {
+    s.append(btn(actionLabel, actionFn, 'status-action'));
+  }
 };
 
 function formatAddress(digits) {
@@ -401,10 +409,15 @@ function renderCallBanner() {
   if (call.status === 'ringing' && !isCaller) {
     banner.append(
       btn(
-        'Atender (Maia Meet)',
+        'Atender (Conferência)',
         async () => {
           const r = await api(`/calls/${call.id}/accept`, 'POST', {});
-          window.open(r.url, '_blank', 'noopener,noreferrer');
+          openConferenceView({
+            url: r.url,
+            room_id: r.room_id,
+            call_id: call.id,
+            title: `Conferência — ${call.conversation_title || call.caller_name}`
+          });
           await refreshCalls();
         },
         'btn-primary'
@@ -415,20 +428,77 @@ function renderCallBanner() {
       })
     );
   } else {
-    const openLink = el('a', 'Abrir sala Maia Meet', 'btn-primary');
-    openLink.href = call.room_url;
-    openLink.target = '_blank';
-    openLink.rel = 'noopener noreferrer';
     banner.append(
-      openLink,
+      btn(
+        'Abrir conferência',
+        () =>
+          openConferenceView({
+            url: call.room_url,
+            room_id: call.room_id,
+            call_id: call.id,
+            title: `Conferência — ${call.conversation_title || 'Maia Meet'}`
+          }),
+        'btn-primary'
+      ),
       btn('Encerrar', async () => {
         await api(`/calls/${call.id}/end`, 'POST', {});
+        if (activeConference?.call_id === call.id) closeConferenceView();
         await refreshCalls();
       })
     );
   }
   banner.hidden = false;
 }
+
+// --- Integrated Maia Meet Conference Panel ---
+function openConferenceView({ url, room_id, call_id = null, title = 'Conferência Maia Meet' }) {
+  activeConference = { url, room_id, call_id, title };
+  $('workspace').classList.add('open');
+  $('conferenceTitle').textContent = `📹 ${title}${room_id ? ` (${room_id.slice(0, 8)}…)` : ''}`;
+  $('confPopoutLink').href = url;
+  $('confShareBtn').hidden = !active;
+  $('meetFrame').src = url;
+  $('conferencePanel').hidden = false;
+  $('messages').hidden = true;
+  $('composer').hidden = true;
+}
+
+function minimizeConferenceView() {
+  $('conferencePanel').hidden = true;
+  $('messages').hidden = false;
+  if (active) $('composer').hidden = false;
+}
+
+function closeConferenceView() {
+  const prevCallId = activeConference?.call_id;
+  activeConference = null;
+  $('meetFrame').src = 'about:blank';
+  $('conferencePanel').hidden = true;
+  $('messages').hidden = false;
+  if (active) $('composer').hidden = false;
+  if (prevCallId) {
+    api(`/calls/${prevCallId}/end`, 'POST', {})
+      .then(() => refreshCalls())
+      .catch(() => {});
+  }
+}
+
+$('confCopyBtn').onclick = () => {
+  if (activeConference?.url) copyText(activeConference.url, 'Link da conferência copiado');
+};
+$('confShareBtn').onclick = () =>
+  safe(async () => {
+    if (!active || !activeConference?.url) return;
+    await api(`/conversations/${active}/messages`, 'POST', {
+      body: `Convite de conferência Maia Meet: ${activeConference.url}`,
+      client_id: crypto.randomUUID()
+    });
+    setStatus('Link da conferência enviado na conversa.');
+    await refreshList();
+    await loadMessages({ forceScroll: true });
+  });
+$('confMinimizeBtn').onclick = minimizeConferenceView;
+$('confCloseBtn').onclick = closeConferenceView;
 
 async function refreshCalls() {
   if (!me || me.locked) return;
@@ -599,8 +669,8 @@ function renderList() {
 
     const avatar = el(
       'span',
-      (c.title || '?').slice(0, 2).toUpperCase(),
-      'avatar' + (c.type === 'group' ? ' group' : '')
+      c.is_assistant ? '✦' : (c.title || '?').slice(0, 2).toUpperCase(),
+      'avatar' + (c.is_assistant ? ' bot' : c.type === 'group' ? ' group' : '')
     );
 
     const info = el('div', undefined, 'conv-info');
@@ -649,19 +719,21 @@ async function refreshList() {
 function updateChatHeader() {
   const c = conversations.find((x) => x.id === active);
   if (!c) return;
-  $('title').textContent = c.title || 'Conversa';
-  $('subtitle').textContent =
-    c.type === 'group'
+  $('title').textContent = c.is_assistant ? '✦ Maia IA' : c.title || 'Conversa';
+  $('subtitle').textContent = c.is_assistant
+    ? `Assistente inteligente privado (${me?.integrations?.chat_model || 'Maia Chat'}) · RAG desativado`
+    : c.type === 'group'
       ? `Grupo corporativo · ${c.member_count || 0} participantes`
       : 'Conversa individual';
   $('groupManage').hidden = c.type !== 'group';
   $('chatSearch').hidden = false;
-  $('meet').hidden = !me?.integrations?.meet;
-  $('remote').hidden = !me?.integrations?.remote;
+  $('meet').hidden = c.is_assistant || !me?.integrations?.meet;
+  $('remote').hidden = c.is_assistant || !me?.integrations?.remote;
 }
 
 async function selectConversation(cid) {
   if (recorder && recorder.state !== 'inactive') stopRecording(true);
+  if (!$('conferencePanel').hidden) minimizeConferenceView();
   active = cid;
   hasOlder = false;
   lastMessages = [];
@@ -675,6 +747,82 @@ async function selectConversation(cid) {
   $('workspace').classList.add('open');
   $('composer').hidden = false;
   await Promise.all([loadMessages({ initial: true, forceScroll: true }), refreshRemoteBanner()]);
+}
+
+// Open or start the user's private DM conversation with the Maia IA assistant user
+async function openAssistantConversation(prefillText = '') {
+  if (!me?.integrations?.chat) {
+    if (me?.role === 'admin') {
+      await openSettingsModal('integrations');
+      setStatus('Configure a URL e o modelo do Maia Chat em Integrações para ativar a Maia IA.');
+      return;
+    }
+    throw Error('Maia IA ainda não foi configurada pelo administrador.');
+  }
+  const res = await api('/assistant/conversation', 'POST', {});
+  await refreshList();
+  await selectConversation(res.id);
+  if (prefillText) {
+    $('body').value = `Sobre o trecho:\n"${prefillText.slice(0, 1500)}"\n\nPergunta: `;
+    autoResizeTextarea();
+    $('body').focus();
+  }
+}
+
+async function streamAssistantReply(cid) {
+  const abort = new AbortController();
+  assistantStreaming = { cid, text: 'Pensando…', abort };
+  if (active === cid) renderMessages(true);
+  try {
+    const res = await fetch(`/api/conversations/${cid}/assistant-reply`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+      signal: abort.signal
+    });
+    if (!res.ok || !res.body) {
+      const errJson = await res.json().catch(() => null);
+      throw Error(errJson?.error || 'Maia IA indisponível no momento');
+    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let accumulated = '';
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let idx;
+      while ((idx = buffer.indexOf('\n')) !== -1) {
+        const line = buffer.slice(0, idx).trim();
+        buffer = buffer.slice(idx + 1);
+        if (!line.startsWith('data:')) continue;
+        const payload = line.slice(5).trim();
+        if (payload === '[DONE]') break;
+        let parsed;
+        try {
+          parsed = JSON.parse(payload);
+        } catch {
+          continue;
+        }
+        if (parsed.error) throw Error(parsed.error);
+        if (parsed.delta) {
+          accumulated += parsed.delta;
+          if (assistantStreaming?.cid === cid) {
+            assistantStreaming.text = accumulated;
+            if (active === cid) renderMessages(true);
+          }
+        }
+      }
+    }
+  } catch (err) {
+    if (err.name !== 'AbortError') setStatus(err.message);
+  } finally {
+    assistantStreaming = null;
+    await refreshList();
+    if (active === cid) await loadMessages({ forceScroll: true });
+  }
 }
 
 // --- Safe authenticated audio & image previews (Blob URLs; direct download remains octet-stream) ---
@@ -858,8 +1006,8 @@ function renderMessages(scrollToBottom) {
           )
         );
       }
-      if (me?.integrations?.chat && x.body) {
-        actions.append(btn('Maia IA', () => openAiModal(x.body), 'msg-action-btn'));
+      if (me?.integrations?.chat && x.body && !activeConv?.is_assistant) {
+        actions.append(btn('Perguntar à Maia IA', () => openAssistantConversation(x.body), 'msg-action-btn'));
       }
       bubble.append(actions);
     }
@@ -884,8 +1032,30 @@ function renderMessages(scrollToBottom) {
     box.append(bubble);
   }
 
-  if (!lastMessages.length && ![...pendingQueue.values()].some((p) => p.cid === active)) {
-    box.append(el('div', 'Nenhuma mensagem ainda. Envie a primeira mensagem abaixo.', 'empty'));
+  if (assistantStreaming && assistantStreaming.cid === active) {
+    const bubble = el('div', undefined, 'bubble pending');
+    bubble.append(el('strong', '✦ Maia IA'));
+    const bodyDiv = el('div');
+    appendSafeText(bodyDiv, assistantStreaming.text || 'Pensando…');
+    bubble.append(bodyDiv);
+    const meta = el('small', 'Respondendo em tempo real…');
+    meta.append(
+      btn('Interromper', () => assistantStreaming?.abort?.abort(), 'retry-btn')
+    );
+    bubble.append(meta);
+    box.append(bubble);
+  }
+
+  if (!lastMessages.length && !assistantStreaming && ![...pendingQueue.values()].some((p) => p.cid === active)) {
+    box.append(
+      el(
+        'div',
+        activeConv?.is_assistant
+          ? 'Converse com a Maia IA como se fosse um colega de equipe. Este chat é privado e o RAG está desativado.'
+          : 'Nenhuma mensagem ainda. Envie a primeira mensagem abaixo.',
+        'empty'
+      )
+    );
   }
 
   if (scrollToBottom || prevScrollBottom < 120) {
@@ -975,6 +1145,10 @@ async function flushPendingItem(clientId) {
     pendingQueue.delete(clientId);
     await refreshList();
     if (active === item.cid) await loadMessages({ forceScroll: true });
+    const conv = conversations.find((c) => c.id === item.cid);
+    if (conv?.is_assistant) {
+      safe(() => streamAssistantReply(item.cid));
+    }
   } catch (err) {
     item.state = 'failed';
     item.error = err.message;
@@ -1081,7 +1255,10 @@ async function start() {
   $('org').textContent = me.organization;
   $('me').textContent = me.name;
   $('address').textContent = `Maia ID ${formatAddress(me.address)}`;
-  $('ai').hidden = !me.integrations.chat;
+  $('ai').hidden = !me.integrations.chat && me.role !== 'admin';
+  $('ai').textContent = me.integrations.chat ? '✦ Conversar com Maia IA' : '✦ Configurar Maia IA';
+  $('sidebarMeet').hidden = !me.integrations.meet && me.role !== 'admin';
+  $('sidebarRemote').hidden = !me.integrations.remote && me.role !== 'admin';
   updateApprovalsButton(me.pending_access_requests || 0);
   resetInactivityTimer();
   await Promise.all([refreshList(), refreshCalls()]);
@@ -1476,13 +1653,74 @@ function stopRecording(cancel = false) {
   }
 }
 
+$('audioFile').onchange = () =>
+  safe(async () => {
+    const f = $('audioFile').files[0];
+    try {
+      if (f) await uploadFile(f, { kind: 'audio' });
+    } finally {
+      $('audioFile').value = '';
+    }
+  });
+
 $('recordBtn').onclick = () =>
   safe(async () => {
     if (!active) return;
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
-      throw Error('Gravação de áudio indisponível neste navegador (verifique HTTPS e permissão de microfone).');
+      setStatus(
+        'Gravação direta indisponível neste navegador (verifique HTTPS).',
+        'Enviar arquivo de áudio',
+        () => $('audioFile').click()
+      );
+      return;
     }
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+
+    let audioInputs = [];
+    try {
+      const devs = await navigator.mediaDevices.enumerateDevices();
+      audioInputs = devs.filter((d) => d.kind === 'audioinput');
+    } catch {
+      // Proceed to getUserMedia directly
+    }
+
+    const savedMic = (() => {
+      try {
+        return localStorage.getItem(MIC_KEY) || '';
+      } catch {
+        return '';
+      }
+    })();
+
+    let stream;
+    try {
+      const constraints =
+        savedMic && audioInputs.some((d) => d.deviceId === savedMic)
+          ? { audio: { deviceId: { ideal: savedMic } } }
+          : { audio: true };
+      stream = await navigator.mediaDevices.getUserMedia(constraints);
+    } catch (err) {
+      const name = err?.name || '';
+      if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+        setStatus(
+          'Nenhum microfone detectado neste dispositivo. Conecte um microfone/headset ou envie um arquivo de áudio.',
+          'Enviar arquivo de áudio',
+          () => $('audioFile').click()
+        );
+        return;
+      }
+      if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+        setStatus(
+          'Permissão de microfone negada no navegador. Libere o acesso ao microfone no ícone do cadeado na barra de endereço.'
+        );
+        return;
+      }
+      if (name === 'NotReadableError' || name === 'TrackStartError') {
+        setStatus('O microfone está ocupado por outro aplicativo. Feche o outro programa e tente novamente.');
+        return;
+      }
+      throw Error(`Não foi possível iniciar o microfone (${err.message || name}).`);
+    }
+
     recorderStream = stream;
     const preferredMime = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/webm'].find(
       (m) => MediaRecorder.isTypeSupported(m)
@@ -1540,16 +1778,25 @@ async function openContactsModal() {
       const main = el('div', undefined, 'item-main');
       const title = el('strong');
       if (c.online) title.append(el('span', undefined, 'online-dot'));
-      title.append(document.createTextNode(c.name));
+      title.append(document.createTextNode(c.is_bot ? `✦ ${c.name}` : c.name));
       main.append(
         title,
-        el('small', `${c.department || 'Sem departamento'} · Maia ID ${formatAddress(c.address)}${c.online ? ' · online' : ''}`)
+        el(
+          'small',
+          c.is_bot
+            ? 'Assistente inteligente privado · sempre disponível'
+            : `${c.department || 'Sem departamento'} · Maia ID ${formatAddress(c.address)}${c.online ? ' · online' : ''}`
+        )
       );
       item.append(
         main,
         btn('Conversar', async () => {
-          const x = await api('/conversations', 'POST', { type: 'direct', members: [c.id] });
           dialog.close();
+          if (c.is_bot) {
+            await openAssistantConversation();
+            return;
+          }
+          const x = await api('/conversations', 'POST', { type: 'direct', members: [c.id] });
           await refreshList();
           await selectConversation(x.id);
         })
@@ -1577,7 +1824,7 @@ $('newGroup').onclick = () =>
 
     const checks = [];
     for (const c of await api('/contacts')) {
-      if (c.id === me.id) continue;
+      if (c.id === me.id || c.is_bot) continue;
       const label = el('label', undefined, 'check-row');
       const check = el('input');
       check.type = 'checkbox';
@@ -1675,7 +1922,7 @@ async function openGroupManageModal() {
   }
 
   if (canEdit) {
-    const available = contacts.filter((c) => !memberSet.has(c.id));
+    const available = contacts.filter((c) => !memberSet.has(c.id) && !c.is_bot);
     if (available.length) {
       b.append(el('h3', 'Adicionar participantes'));
       const addForm = el('form');
@@ -1773,43 +2020,107 @@ function openSearchModal(scopedToActive = false) {
 $('globalSearch').onclick = () => openSearchModal(false);
 $('chatSearch').onclick = () => openSearchModal(true);
 
-// --- Maia Meet modal (call ringing + direct invite link) ---
-$('meet').onclick = () =>
-  safe(async () => {
-    const cid = active;
-    if (!cid) return;
-    const b = openModal('Chamada e reunião — Maia Meet', 'meet');
+// --- Maia Meet modal & integrated Conference hub ---
+async function openMeetModal(cid = null) {
+  if (!me?.integrations?.meet) {
+    if (me?.role === 'admin') {
+      await openSettingsModal('integrations');
+      setStatus('Configure a URL do Maia Meet em Integrações para ativar Conferências.');
+      return;
+    }
+    throw Error('Maia Meet não configurado pelo administrador.');
+  }
+
+  const b = openModal('Conferência — Maia Meet', 'meet');
+  if (cid) {
+    const conv = conversations.find((c) => c.id === cid);
     b.append(
       el(
         'p',
-        'Inicie uma chamada com toque em tempo real para os participantes desta conversa ou gere apenas um link de sala no Maia Meet.',
+        'Inicie uma conferência integrada nesta conversa (os participantes recebem toque em tempo real) ou abra uma sala instantânea.',
         'notice'
       )
     );
     const callRow = el('div', undefined, 'row-actions');
     callRow.append(
       btn(
-        '📹 Chamar com vídeo',
+        '📹 Conferência com vídeo (embutida)',
         async () => {
           const r = await api(`/conversations/${cid}/calls`, 'POST', { mode: 'video' });
           dialog.close();
+          openConferenceView({
+            url: r.url,
+            room_id: r.room_id,
+            call_id: r.call.id,
+            title: `Conferência — ${conv?.title || 'Maia Meet'}`
+          });
           await refreshCalls();
           await loadMessages({ forceScroll: true });
-          window.open(r.url, '_blank', 'noopener,noreferrer');
         },
         'btn-primary'
       ),
-      btn('📞 Chamar apenas áudio', async () => {
+      btn('📞 Chamada de áudio', async () => {
         const r = await api(`/conversations/${cid}/calls`, 'POST', { mode: 'audio' });
         dialog.close();
+        openConferenceView({
+          url: r.url,
+          room_id: r.room_id,
+          call_id: r.call.id,
+          title: `Áudio — ${conv?.title || 'Maia Meet'}`
+        });
         await refreshCalls();
         await loadMessages({ forceScroll: true });
-        window.open(r.url, '_blank', 'noopener,noreferrer');
       })
     );
     b.append(callRow);
+  } else {
+    b.append(
+      el(
+        'p',
+        'Crie uma sala de conferência Maia Meet diretamente dentro do Maia Work ou entre em uma sala pelo código.',
+        'notice'
+      )
+    );
+    b.append(
+      btn(
+        '📹 Nova conferência Maia Meet agora',
+        async () => {
+          const r = await api('/meet/instant', 'POST', {});
+          dialog.close();
+          openConferenceView({ url: r.url, room_id: r.room_id, title: 'Conferência Maia Meet' });
+        },
+        'btn-primary'
+      )
+    );
 
-    b.append(el('h3', 'Ou gerar link de sala'));
+    const joinForm = el('form');
+    const roomInput = el('input');
+    roomInput.placeholder = 'Código da sala (3–32 caracteres) ou link do Maia Meet';
+    roomInput.required = true;
+    const joinBtn = el('button', 'Entrar na sala');
+    joinBtn.type = 'submit';
+    joinForm.append(el('h3', 'Entrar em uma conferência existente'), roomInput, joinBtn);
+    joinForm.onsubmit = (e) => {
+      e.preventDefault();
+      safe(async () => {
+        let val = roomInput.value.trim();
+        if (/^https?:\/\//.test(val)) {
+          val = new URL(val).searchParams.get('room') || '';
+        }
+        if (!/^[a-zA-Z0-9]{3,32}$/.test(val)) {
+          throw Error('Código da sala inválido (use 3 a 32 letras/números)');
+        }
+        const target = new URL(me.integrations.meet_url);
+        target.searchParams.set('room', val);
+        dialog.close();
+        openConferenceView({ url: target.href, room_id: val, title: `Sala ${val}` });
+      });
+    };
+    b.append(joinForm);
+  }
+
+  if (cid) {
+    b.append(el('h3', 'Ou gerar link de convite'));
     const linkWrap = el('div');
     b.append(
       btn('Gerar link Maia Meet', async () => {
@@ -1819,17 +2130,16 @@ $('meet').onclick = () =>
         const box = el('div', undefined, 'code-box');
         box.append(el('span', r.url), btn('Copiar', () => copyText(r.url, 'Link da reunião copiado')));
         const row = el('div', undefined, 'row-actions');
-        const a = el('a', 'Abrir sala');
-        a.href = r.url;
-        a.target = '_blank';
-        a.rel = 'noopener noreferrer';
         row.append(
-          a,
+          btn('Abrir aqui', () => {
+            dialog.close();
+            openConferenceView({ url: r.url, room_id: r.room_id, title: 'Conferência Maia Meet' });
+          }),
           btn(
             'Compartilhar na conversa',
             async () => {
               await api(`/conversations/${cid}/messages`, 'POST', {
-                body: `Convite de reunião Maia Meet: ${r.url}`,
+                body: `Convite de conferência Maia Meet: ${r.url}`,
                 client_id: crypto.randomUUID()
               });
               dialog.close();
@@ -1843,148 +2153,160 @@ $('meet').onclick = () =>
       }),
       linkWrap
     );
-  });
+  }
+}
 
-// --- Maia Remote modal (in-chat consent workflow + direct handoff) ---
-async function openRemoteModal() {
-  const cid = active;
-  if (!cid) return;
+$('meet').onclick = () => safe(() => openMeetModal(active));
+$('sidebarMeet').onclick = () => safe(() => openMeetModal(null));
+
+// --- Maia Remote modal (works from BOTH sidebar hub AND inside any conversation) ---
+async function openRemoteModal(cid = active) {
+  if (!me?.integrations?.remote) {
+    if (me?.role === 'admin') {
+      await openSettingsModal('integrations');
+      setStatus('Configure a URL do Maia Remote em Integrações para ativar o Suporte Remoto.');
+      return;
+    }
+    throw Error('Maia Remote não configurado pelo administrador.');
+  }
+
   const b = openModal('Suporte remoto — Maia Remote', 'remote');
   b.append(
     el(
       'p',
-      'Toda sessão remota exige consentimento explícito do usuário destinatário no Maia Work e confirmação no aplicativo Maia Remote. O Maia ID do Work não é o endereço do computador.',
+      'Toda sessão remota exige aprovação explícita do usuário no computador destino no Maia Remote. O Maia ID do Work identifica o usuário e não substitui o endereço de 9 dígitos do computador.',
       'notice'
     )
   );
 
-  const [members, reqs, myDevices] = await Promise.all([
-    api(`/conversations/${cid}/members`),
-    api(`/conversations/${cid}/remote-requests`),
-    api('/remote/devices')
-  ]);
+  const myDevices = await api('/remote/devices');
 
-  // Pending requests targeting current user
-  const pendingForMe = reqs.filter((r) => r.status === 'pending' && r.target_user_id === me.id);
-  if (pendingForMe.length) {
-    b.append(el('h3', 'Solicitações aguardando sua aprovação'));
-    for (const rr of pendingForMe) {
-      const form = el('form');
-      form.append(
-        el(
-          'p',
-          `${rr.requester_name} pediu suporte remoto${rr.reason ? `: "${rr.reason}"` : '.'}`
-        )
-      );
-      let devSelect = null;
-      if (myDevices.length) {
-        devSelect = el('select');
-        const manualOpt = el('option', 'Informar endereço manualmente');
-        manualOpt.value = '';
-        devSelect.append(manualOpt);
-        for (const d of myDevices) {
-          const opt = el('option', `${d.label} (${formatAddress(d.remote_address)})`);
-          opt.value = d.id;
-          devSelect.append(opt);
+  if (cid) {
+    const conv = conversations.find((c) => c.id === cid);
+    if (conv && !conv.is_assistant) {
+      const [members, reqs] = await Promise.all([
+        api(`/conversations/${cid}/members`),
+        api(`/conversations/${cid}/remote-requests`)
+      ]);
+
+      const pendingForMe = reqs.filter((r) => r.status === 'pending' && r.target_user_id === me.id);
+      if (pendingForMe.length) {
+        b.append(el('h3', 'Solicitações aguardando sua aprovação'));
+        for (const rr of pendingForMe) {
+          const form = el('form');
+          form.append(
+            el('p', `${rr.requester_name} pediu suporte remoto${rr.reason ? `: "${rr.reason}"` : '.'}`)
+          );
+          let devSelect = null;
+          if (myDevices.length) {
+            devSelect = el('select');
+            const manualOpt = el('option', 'Informar endereço manualmente');
+            manualOpt.value = '';
+            devSelect.append(manualOpt);
+            for (const d of myDevices) {
+              const opt = el('option', `${d.label} (${formatAddress(d.remote_address)})`);
+              opt.value = d.id;
+              devSelect.append(opt);
+            }
+            form.append(devSelect);
+          }
+          const manualInput = el('input');
+          manualInput.placeholder = 'Endereço Maia Remote (9 dígitos, ex.: 123 456 789)';
+          manualInput.maxLength = 15;
+          form.append(manualInput);
+
+          const row = el('div', undefined, 'row-actions');
+          const approveBtn = el('button', 'Aprovar suporte', 'btn-primary');
+          approveBtn.type = 'submit';
+          row.append(
+            approveBtn,
+            btn(
+              'Recusar',
+              async () => {
+                await api(`/remote-requests/${rr.id}/respond`, 'POST', { decision: 'decline' });
+                await refreshRemoteBanner();
+                await openRemoteModal(cid);
+              },
+              'btn-danger-ghost'
+            )
+          );
+          form.append(row);
+          form.onsubmit = (e) => {
+            e.preventDefault();
+            safe(async () => {
+              const payload = { decision: 'approve' };
+              if (devSelect && devSelect.value) payload.device_id = devSelect.value;
+              else payload.address = manualInput.value;
+              await api(`/remote-requests/${rr.id}/respond`, 'POST', payload);
+              await refreshRemoteBanner();
+              await loadMessages();
+              await openRemoteModal(cid);
+            });
+          };
+          b.append(form);
         }
-        form.append(devSelect);
       }
-      const manualInput = el('input');
-      manualInput.placeholder = 'Endereço Maia Remote (9 dígitos, ex.: 123 456 789)';
-      manualInput.maxLength = 15;
-      form.append(manualInput);
 
-      const row = el('div', undefined, 'row-actions');
-      const approveBtn = el('button', 'Aprovar suporte', 'btn-primary');
-      approveBtn.type = 'submit';
-      row.append(
-        approveBtn,
-        btn(
-          'Recusar',
-          async () => {
-            await api(`/remote-requests/${rr.id}/respond`, 'POST', { decision: 'decline' });
-            await refreshRemoteBanner();
-            await openRemoteModal();
-          },
-          'btn-danger-ghost'
-        )
-      );
-      form.append(row);
-      form.onsubmit = (e) => {
-        e.preventDefault();
-        safe(async () => {
-          const payload = { decision: 'approve' };
-          if (devSelect && devSelect.value) payload.device_id = devSelect.value;
-          else payload.address = manualInput.value;
-          await api(`/remote-requests/${rr.id}/respond`, 'POST', payload);
-          await refreshRemoteBanner();
-          await loadMessages();
-          await openRemoteModal();
-        });
-      };
-      b.append(form);
-    }
-  }
-
-  // Request consent from another participant
-  const others = members.filter((m) => m.id !== me.id);
-  if (others.length) {
-    b.append(el('h3', 'Solicitar autorização de suporte nesta conversa'));
-    const reqForm = el('form');
-    const targetSelect = el('select');
-    for (const o of others) {
-      const opt = el('option', `${o.name}${o.department ? ' · ' + o.department : ''}`);
-      opt.value = o.id;
-      targetSelect.append(opt);
-    }
-    const reasonInput = el('input');
-    reasonInput.placeholder = 'Motivo do suporte (opcional, ex.: configurar impressora)';
-    reasonInput.maxLength = 200;
-    const reqBtn = el('button', 'Enviar pedido de autorização', 'btn-primary');
-    reqBtn.type = 'submit';
-    reqForm.append(targetSelect, reasonInput, reqBtn);
-    reqForm.onsubmit = (e) => {
-      e.preventDefault();
-      safe(async () => {
-        await api(`/conversations/${cid}/remote-requests`, 'POST', {
-          target_user_id: targetSelect.value,
-          reason: reasonInput.value
-        });
-        await loadMessages({ forceScroll: true });
-        await openRemoteModal();
-      });
-    };
-    b.append(reqForm);
-  }
-
-  if (reqs.length) {
-    b.append(el('h3', 'Histórico de solicitações nesta conversa'));
-    for (const rr of reqs.slice(0, 6)) {
-      const item = el('div', undefined, 'item');
-      const main = el('div', undefined, 'item-main');
-      main.append(
-        el('strong', `${rr.requester_name} → ${rr.target_name} (${rr.status})`),
-        el('small', `${new Date(rr.created).toLocaleString('pt-BR')}${rr.reason ? ' · ' + rr.reason : ''}`)
-      );
-      item.append(main);
-      if (rr.connect_url) {
-        const a = el('a', 'Abrir Maia Remote');
-        a.href = rr.connect_url;
-        a.target = '_blank';
-        a.rel = 'noopener noreferrer';
-        item.append(a);
+      const others = members.filter((m) => m.id !== me.id);
+      if (others.length) {
+        b.append(el('h3', 'Solicitar autorização de suporte nesta conversa'));
+        const reqForm = el('form');
+        const targetSelect = el('select');
+        for (const o of others) {
+          const opt = el('option', `${o.name}${o.department ? ' · ' + o.department : ''}`);
+          opt.value = o.id;
+          targetSelect.append(opt);
+        }
+        const reasonInput = el('input');
+        reasonInput.placeholder = 'Motivo do suporte (opcional, ex.: configurar impressora)';
+        reasonInput.maxLength = 200;
+        const reqBtn = el('button', 'Enviar pedido de autorização', 'btn-primary');
+        reqBtn.type = 'submit';
+        reqForm.append(targetSelect, reasonInput, reqBtn);
+        reqForm.onsubmit = (e) => {
+          e.preventDefault();
+          safe(async () => {
+            await api(`/conversations/${cid}/remote-requests`, 'POST', {
+              target_user_id: targetSelect.value,
+              reason: reasonInput.value
+            });
+            await loadMessages({ forceScroll: true });
+            await openRemoteModal(cid);
+          });
+        };
+        b.append(reqForm);
       }
-      b.append(item);
+
+      if (reqs.length) {
+        b.append(el('h3', 'Histórico de solicitações nesta conversa'));
+        for (const rr of reqs.slice(0, 6)) {
+          const item = el('div', undefined, 'item');
+          const main = el('div', undefined, 'item-main');
+          main.append(
+            el('strong', `${rr.requester_name} → ${rr.target_name} (${rr.status})`),
+            el('small', `${new Date(rr.created).toLocaleString('pt-BR')}${rr.reason ? ' · ' + rr.reason : ''}`)
+          );
+          item.append(main);
+          if (rr.connect_url) {
+            const a = el('a', 'Abrir Maia Remote');
+            a.href = rr.connect_url;
+            a.target = '_blank';
+            a.rel = 'noopener noreferrer';
+            item.append(a);
+          }
+          b.append(item);
+        }
+      }
     }
   }
 
-  b.append(el('h3', 'Ou preparar link direto (endereço já informado)'));
+  b.append(el('h3', 'Conectar diretamente no Maia Remote'));
   const directForm = el('form');
   const addr = el('input');
-  addr.placeholder = 'Endereço de 9 dígitos do Maia Remote';
+  addr.placeholder = 'Endereço de 9 dígitos do computador no Maia Remote (ex.: 123 456 789)';
   addr.required = true;
   addr.maxLength = 15;
-  const submit = el('button', 'Preparar link');
+  const submit = el('button', 'Abrir conexão no Maia Remote', 'btn-primary');
   submit.type = 'submit';
   const resultWrap = el('div');
   directForm.append(addr, submit);
@@ -1995,7 +2317,7 @@ async function openRemoteModal() {
       resultWrap.replaceChildren();
       const box = el('div', undefined, 'code-box');
       box.append(el('span', r.url), btn('Copiar', () => copyText(r.url, 'Link copiado')));
-      const a = el('a', 'Abrir Maia Remote');
+      const a = el('a', 'Abrir Maia Remote agora');
       a.href = r.url;
       a.target = '_blank';
       a.rel = 'noopener noreferrer';
@@ -2003,8 +2325,50 @@ async function openRemoteModal() {
     });
   };
   b.append(directForm, resultWrap);
+
+  b.append(el('h3', 'Meus computadores Maia Remote'));
+  for (const rd of myDevices) {
+    const item = el('div', undefined, 'item');
+    const main = el('div', undefined, 'item-main');
+    main.append(el('strong', rd.label), el('small', `Maia Remote: ${formatAddress(rd.remote_address)}`));
+    item.append(
+      main,
+      btn(
+        'Remover',
+        async () => {
+          await api(`/remote/devices/${rd.id}`, 'DELETE');
+          await openRemoteModal(cid);
+        },
+        'btn-danger-ghost'
+      )
+    );
+    b.append(item);
+  }
+  const rdForm = el('form');
+  const rdLabel = el('input');
+  rdLabel.name = 'label';
+  rdLabel.placeholder = 'Nome do seu computador (ex.: PC Financeiro)';
+  rdLabel.required = true;
+  rdLabel.maxLength = 80;
+  const rdAddr = el('input');
+  rdAddr.name = 'address';
+  rdAddr.placeholder = 'Endereço Maia Remote (9 dígitos)';
+  rdAddr.required = true;
+  rdAddr.maxLength = 15;
+  const rdBtn = el('button', 'Cadastrar meu computador');
+  rdBtn.type = 'submit';
+  rdForm.append(rdLabel, rdAddr, rdBtn);
+  rdForm.onsubmit = (e) => {
+    e.preventDefault();
+    safe(async () => {
+      await api('/remote/devices', 'POST', Object.fromEntries(new FormData(rdForm)));
+      await openRemoteModal(cid);
+    });
+  };
+  b.append(rdForm);
 }
-$('remote').onclick = () => safe(openRemoteModal);
+$('remote').onclick = () => safe(() => openRemoteModal(active));
+$('sidebarRemote').onclick = () => safe(() => openRemoteModal(active));
 
 // --- Maia IA modal (SSE streaming + opt-in prefill + private per-user history) ---
 async function openAiModal(prefillText = '') {
@@ -2145,10 +2509,10 @@ async function openAiModal(prefillText = '') {
   b.append(form, output, historyWrap);
   await renderHistory();
 }
-$('ai').onclick = () => safe(() => openAiModal());
+$('ai').onclick = () => safe(() => openAssistantConversation());
 
 // --- Settings & Administration modal ---
-async function openSettingsModal() {
+async function openSettingsModal(focusSection = null) {
   const b = openModal('Configurações', 'settings');
 
   // 1. Appearance
@@ -2192,6 +2556,53 @@ async function openSettingsModal() {
         }
       )
     );
+  }
+
+  // 2b. Microphone selector for audio messages
+  if (navigator.mediaDevices?.enumerateDevices) {
+    b.append(el('h3', 'Microfone (mensagens de áudio)'));
+    try {
+      const allDevs = await navigator.mediaDevices.enumerateDevices();
+      const mics = allDevs.filter((d) => d.kind === 'audioinput');
+      if (!mics.length) {
+        b.append(
+          el(
+            'p',
+            'Nenhum microfone detectado neste dispositivo. Você ainda pode enviar arquivos de áudio (.ogg, .mp3, .webm) pelo botão 📎.',
+            'notice'
+          )
+        );
+      } else {
+        const micSelect = el('select');
+        const defOpt = el('option', 'Microfone padrão do sistema');
+        defOpt.value = '';
+        micSelect.append(defOpt);
+        const storedMic = (() => {
+          try {
+            return localStorage.getItem(MIC_KEY) || '';
+          } catch {
+            return '';
+          }
+        })();
+        mics.forEach((m, idx) => {
+          const opt = el('option', m.label || `Microfone ${idx + 1}`);
+          opt.value = m.deviceId;
+          if (m.deviceId === storedMic) opt.selected = true;
+          micSelect.append(opt);
+        });
+        micSelect.onchange = () => {
+          try {
+            if (micSelect.value) localStorage.setItem(MIC_KEY, micSelect.value);
+            else localStorage.removeItem(MIC_KEY);
+          } catch {
+            // ignore
+          }
+        };
+        b.append(micSelect);
+      }
+    } catch {
+      // ignore enumeration errors
+    }
   }
 
   // 3. Shared-PC lock & PIN
@@ -2345,8 +2756,137 @@ async function openSettingsModal() {
         pendingApprovalsCount ? 'btn-primary' : ''
       )
     );
+
+    const [orgProfile, intCfg, quotas, users] = await Promise.all([
+      api('/org'),
+      api('/admin/integrations'),
+      api('/admin/quotas'),
+      api('/admin/users')
+    ]);
+
+    // 6a. Company profile editor
+    b.append(el('h3', 'Dados da empresa'));
+    const orgForm = el('form');
+    const orgFields = [
+      ['name', 'Nome da empresa', orgProfile.name, true],
+      ['cnpj', 'CNPJ / Documento', orgProfile.cnpj, false],
+      ['email', 'E-mail institucional', orgProfile.email, false],
+      ['phone', 'Telefone da empresa', orgProfile.phone, false],
+      ['website', 'Site (https://...)', orgProfile.website, false],
+      ['address_line', 'Endereço', orgProfile.address_line, false],
+      ['description', 'Descrição / Boas-vindas', orgProfile.description, false]
+    ];
+    for (const [key, label, value, required] of orgFields) {
+      const wrap = el('label', undefined, 'field');
+      const inp = key === 'description' ? el('textarea') : el('input');
+      inp.name = key;
+      inp.value = value || '';
+      inp.required = required;
+      if (key === 'description') inp.rows = 2;
+      wrap.append(el('span', label), inp);
+      orgForm.append(wrap);
+    }
+    const orgSaveBtn = el('button', 'Salvar dados da empresa', 'btn-primary');
+    orgSaveBtn.type = 'submit';
+    orgForm.append(orgSaveBtn);
+    orgForm.onsubmit = (e) => {
+      e.preventDefault();
+      safe(async () => {
+        const updated = await api('/admin/org', 'PATCH', Object.fromEntries(new FormData(orgForm)));
+        me.organization = updated.name;
+        $('org').textContent = updated.name;
+        setStatus('Dados da empresa atualizados.');
+      });
+    };
+    b.append(orgForm);
+
+    // 6b. Maia Ecosystem Integrations editor (Meet, Remote, Chat)
+    const intHeading = el('h3', 'Integrações Maia (Meet, Remote e Chat)');
+    b.append(intHeading);
+    const intForm = el('form');
+    const meetIn = el('input');
+    meetIn.name = 'meet_url';
+    meetIn.value = intCfg.meet_url || '';
+    meetIn.placeholder = 'Ex.: https://meet.maiaplatform.org/';
+    const remoteIn = el('input');
+    remoteIn.name = 'remote_url';
+    remoteIn.value = intCfg.remote_url || '';
+    remoteIn.placeholder = 'Ex.: https://remote.maiaplatform.org/';
+    const chatUrlIn = el('input');
+    chatUrlIn.name = 'chat_url';
+    chatUrlIn.value = intCfg.chat_url || '';
+    chatUrlIn.placeholder = 'Ex.: http://127.0.0.1:3080';
+    const chatModelIn = el('input');
+    chatModelIn.name = 'chat_model';
+    chatModelIn.value = intCfg.chat_model || '';
+    chatModelIn.placeholder = 'Ex.: qwen2.5:3b';
+    const modelsRow = el('div', undefined, 'row-actions');
+    const modelsHint = el('small', '');
+    modelsRow.append(
+      btn('Buscar modelos no Maia Chat', async () => {
+        const urlParam = chatUrlIn.value.trim()
+          ? '?chat_url=' + encodeURIComponent(chatUrlIn.value.trim())
+          : '';
+        const r = await api('/admin/integrations/chat-models' + urlParam);
+        if (!r.models.length) {
+          modelsHint.textContent = 'Nenhum modelo retornado pelo Maia Chat.';
+          return;
+        }
+        if (!chatModelIn.value) chatModelIn.value = r.models[0];
+        modelsHint.textContent = `Modelos disponíveis: ${r.models.join(', ')}`;
+      }),
+      modelsHint
+    );
+    const chatTokenIn = el('input');
+    chatTokenIn.name = 'chat_token';
+    chatTokenIn.type = 'password';
+    chatTokenIn.placeholder = intCfg.has_chat_token
+      ? 'Token já configurado (deixe vazio para manter)'
+      : 'Token Bearer do Maia Chat (opcional se local sem auth)';
+
+    const wrapField = (label, input) => {
+      const l = el('label', undefined, 'field');
+      l.append(el('span', label), input);
+      return l;
+    };
+    const intSaveBtn = el('button', 'Salvar integrações', 'btn-primary');
+    intSaveBtn.type = 'submit';
+    intForm.append(
+      wrapField('Maia Meet (URL de conferência)', meetIn),
+      wrapField('Maia Remote (URL de suporte remoto)', remoteIn),
+      wrapField('Maia Chat (URL OpenAI-compatível)', chatUrlIn),
+      wrapField('Maia Chat (Modelo)', chatModelIn),
+      modelsRow,
+      wrapField('Maia Chat (Token Bearer — opcional)', chatTokenIn),
+      intSaveBtn
+    );
+    intForm.onsubmit = (e) => {
+      e.preventDefault();
+      safe(async () => {
+        const payload = {
+          meet_url: meetIn.value.trim(),
+          remote_url: remoteIn.value.trim(),
+          chat_url: chatUrlIn.value.trim(),
+          chat_model: chatModelIn.value.trim()
+        };
+        if (chatTokenIn.value.trim()) payload.chat_token = chatTokenIn.value.trim();
+        await api('/admin/integrations', 'PATCH', payload);
+        me = await api('/me');
+        $('ai').hidden = !me.integrations.chat && me.role !== 'admin';
+        $('ai').textContent = me.integrations.chat ? '✦ Conversar com Maia IA' : '✦ Configurar Maia IA';
+        $('sidebarMeet').hidden = !me.integrations.meet && me.role !== 'admin';
+        $('sidebarRemote').hidden = !me.integrations.remote && me.role !== 'admin';
+        updateChatHeader();
+        setStatus('Integrações Maia atualizadas com sucesso.');
+        await openSettingsModal('integrations');
+      });
+    };
+    b.append(intForm);
+    if (focusSection === 'integrations') {
+      setTimeout(() => intHeading.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
+    }
+
     b.append(el('h3', 'Administração e cotas'));
-    const [quotas, users] = await Promise.all([api('/admin/quotas'), api('/admin/users')]);
 
     const qGrid = el('div', undefined, 'quota-grid');
     for (const [label, value] of [

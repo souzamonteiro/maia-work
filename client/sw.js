@@ -1,5 +1,5 @@
 // Cache only public shell; never cache private data, sessions, attachments or API responses.
-const CACHE = 'maia-work-shell-v4';
+const CACHE = 'maia-work-shell-v5';
 const SHELL = [
   '/',
   '/theme.js',

@@ -188,6 +188,18 @@ EOF
   echo "Created ${ENV_FILE}"
 else
   echo "Preserving existing ${ENV_FILE}"
+  update_env_key() {
+    local k="$1" v="$2"
+    [[ -n "$v" ]] || return 0
+    if grep -q "^${k}=" "${ENV_FILE}"; then
+      sed -i "s|^${k}=.*|${k}=${v}|" "${ENV_FILE}"
+    else
+      echo "${k}=${v}" >> "${ENV_FILE}"
+    fi
+  }
+  update_env_key "MEET_URL" "${MEET_URL}"
+  update_env_key "REMOTE_URL" "${REMOTE_URL}"
+  update_env_key "CHAT_URL" "${CHAT_URL}"
 fi
 
 chmod 0640 "${ENV_FILE}"

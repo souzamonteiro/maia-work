@@ -987,6 +987,69 @@ dialog::backdrop {
   background: var(--accent-hover);
 }
 
+.actions-tools {
+  grid-template-columns: 1fr 1fr;
+  padding-top: 0;
+}
+
+.avatar.bot {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+/* Integrated Maia Meet Conference panel */
+.conference-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  background: #10131c;
+  border-bottom: 1px solid var(--border);
+}
+
+.conference-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+
+.conference-bar strong {
+  font-size: 14px;
+}
+
+.conference-bar button,
+.conference-bar .btn-link {
+  padding: 6px 10px;
+  font-size: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.conference-bar .btn-link:hover {
+  background: var(--surface-hover);
+}
+
+#meetFrame {
+  flex: 1;
+  width: 100%;
+  min-height: 360px;
+  border: 0;
+  background: #10131c;
+}
+
+.status-action {
+  margin-left: 8px;
+  padding: 2px 8px;
+  font-size: 12px;
+}
+
 #back {
   display: none;
 }

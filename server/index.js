@@ -18,6 +18,8 @@ import {
   meetInvite,
   remoteInvite,
   normalizeRemoteAddress,
+  validateServiceUrl,
+  listMaiaModels,
   askMaia,
   streamMaia,
   assertRagDisabled
@@ -25,7 +27,7 @@ import {
 import { sendMail, isMailerConfigured } from './mailer.js';
 
 const CLIENT_ROOT = fileURLToPath(new URL('../client/', import.meta.url));
-const APP_VERSION = '0.4.0';
+const APP_VERSION = '0.5.0';
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 const MAX_JSON_BYTES = 65_536;
 const MAX_MESSAGE_CHARS = 8_000;
@@ -412,7 +414,7 @@ export function createApp(env = process.env) {
         orgId
       )?.bytes || 0;
     const activeUsers =
-      get('SELECT count(*) AS n FROM users WHERE org_id = ? AND active = 1', orgId)?.n || 0;
+      get('SELECT count(*) AS n FROM users WHERE org_id = ? AND active = 1 AND is_bot = 0', orgId)?.n || 0;
     const totalMessages =
       get(
         `SELECT count(*) AS n
@@ -442,6 +444,85 @@ export function createApp(env = process.env) {
     };
   };
 
+  const getOrgProfile = (orgId) => {
+    const row = get(
+      `SELECT o.id, o.name,
+              COALESCE(s.cnpj, '') AS cnpj,
+              COALESCE(s.email, '') AS email,
+              COALESCE(s.phone, '') AS phone,
+              COALESCE(s.website, '') AS website,
+              COALESCE(s.address_line, '') AS address_line,
+              COALESCE(s.description, '') AS description
+       FROM organizations o
+       LEFT JOIN org_settings s ON s.org_id = o.id
+       WHERE o.id = ?`,
+      orgId
+    );
+    return row || null;
+  };
+
+  const getOrgIntegrations = (orgId) => {
+    const row = get(
+      'SELECT meet_url, remote_url, chat_url, chat_model, chat_token FROM org_settings WHERE org_id = ?',
+      orgId
+    );
+    const MEET_URL = (row?.meet_url || env.MEET_URL || '').trim();
+    const REMOTE_URL = (row?.remote_url || env.REMOTE_URL || '').trim();
+    const CHAT_URL = (row?.chat_url || env.CHAT_URL || '').trim();
+    const CHAT_MODEL = (row?.chat_model || env.CHAT_MODEL || '').trim();
+    const CHAT_TOKEN = (row?.chat_token || env.CHAT_TOKEN || '').trim();
+    return {
+      MEET_URL,
+      REMOTE_URL,
+      CHAT_URL,
+      CHAT_MODEL,
+      CHAT_TOKEN,
+      has_chat_token: Boolean(CHAT_TOKEN),
+      meet_enabled: Boolean(MEET_URL),
+      remote_enabled: Boolean(REMOTE_URL),
+      chat_enabled: Boolean(CHAT_URL && CHAT_MODEL)
+    };
+  };
+
+  const computeMeetFrameSrc = () => {
+    const origins = new Set();
+    const tryAdd = (val) => {
+      if (!val) return;
+      try {
+        const u = new URL(val);
+        if (u.protocol === 'https:' || (env.DEV_HTTP === '1' && u.protocol === 'http:')) {
+          origins.add(u.origin);
+        }
+      } catch {
+        // Ignore invalid URL
+      }
+    };
+    tryAdd(env.MEET_URL);
+    for (const r of all("SELECT meet_url FROM org_settings WHERE meet_url <> ''")) {
+      tryAdd(r.meet_url);
+    }
+    return origins.size ? `'self' ${[...origins].join(' ')}` : "'none'";
+  };
+
+  let meetFrameSrc = computeMeetFrameSrc();
+
+  const ensureAssistantBot = (orgId) => {
+    let bot = get('SELECT * FROM users WHERE org_id = ? AND is_bot = 1 LIMIT 1', orgId);
+    if (!bot) {
+      const botId = id();
+      run(
+        "INSERT INTO users(id, org_id, address, name, email, phone, department, role, active, is_bot) VALUES(?,?,?,?,?,'','Assistente IA','member',1,1)",
+        botId,
+        orgId,
+        address(db),
+        'Maia IA',
+        'maia-ia@assistant.local'
+      );
+      bot = get('SELECT * FROM users WHERE id = ?', botId);
+    }
+    return bot;
+  };
+
   const wss = new WebSocketServer({ noServer: true, maxPayload: 1024, perMessageDeflate: false });
 
   const server = createServer(async (req, res) => {
@@ -451,7 +532,7 @@ export function createApp(env = process.env) {
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader(
       'Content-Security-Policy',
-      "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; media-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+      `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; media-src 'self' blob:; frame-src ${meetFrameSrc}; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`
     );
 
     const out = (data, status = 200, extraHeaders = {}) => {
@@ -764,7 +845,8 @@ export function createApp(env = process.env) {
       if (m === 'GET' && p === '/api/me') {
         const u = must(req, { allowLocked: true });
         limit('user:' + u.id, rateLimitUser);
-        const org = get('SELECT name FROM organizations WHERE id = ?', u.org_id);
+        const org = getOrgProfile(u.org_id);
+        const cfg = getOrgIntegrations(u.org_id);
         return out({
           id: u.id,
           device_id: u.device_id,
@@ -773,14 +855,18 @@ export function createApp(env = process.env) {
           role: u.role,
           department: u.department,
           organization: org.name,
+          organization_profile: org,
           locked: Boolean(u.device_locked_at),
           has_pin: Boolean(u.device_pin_hash),
           pending_access_requests: u.role === 'admin' ? pendingRequestCount(u.org_id) : 0,
           integrations: {
-            meet: Boolean(env.MEET_URL),
-            remote: Boolean(env.REMOTE_URL),
-            chat: Boolean(env.CHAT_URL && env.CHAT_TOKEN && env.CHAT_MODEL),
-            chat_stream: Boolean(env.CHAT_URL && env.CHAT_TOKEN && env.CHAT_MODEL),
+            meet: cfg.meet_enabled,
+            meet_url: cfg.meet_enabled ? cfg.MEET_URL : null,
+            remote: cfg.remote_enabled,
+            remote_url: cfg.remote_enabled ? cfg.REMOTE_URL : null,
+            chat: cfg.chat_enabled,
+            chat_stream: cfg.chat_enabled,
+            chat_model: cfg.chat_enabled ? cfg.CHAT_MODEL : null,
             rag: false
           }
         });
@@ -876,8 +962,185 @@ export function createApp(env = process.env) {
         return out({ ok: true, locked: true });
       }
 
-      // Contacts & presence
+      // Company profile (read for members, edit for admins) & org-level integrations
+      if (m === 'GET' && p === '/api/org') {
+        return out(getOrgProfile(u.org_id));
+      }
+
+      if (m === 'PATCH' && p === '/api/admin/org') {
+        requireAdmin(u);
+        const b = await readJson(req);
+        const current = getOrgProfile(u.org_id);
+        const name = b.name !== undefined ? str(b.name, 120) : current.name;
+        const cnpj = b.cnpj !== undefined ? String(b.cnpj || '').trim().slice(0, 32) : current.cnpj;
+        const email = b.email !== undefined ? String(b.email || '').trim().toLowerCase().slice(0, 160) : current.email;
+        if (email && !/^[^ @]+@[^ @]+\.[^ @]+$/.test(email)) fail(400, 'E-mail institucional inválido');
+        const phone = b.phone !== undefined ? String(b.phone || '').trim().slice(0, 40) : current.phone;
+        const website = b.website !== undefined ? String(b.website || '').trim().slice(0, 200) : current.website;
+        if (website) validateServiceUrl(website);
+        const addressLine =
+          b.address_line !== undefined
+            ? String(b.address_line || '').trim().slice(0, 240)
+            : current.address_line;
+        const description =
+          b.description !== undefined
+            ? String(b.description || '').trim().slice(0, 600)
+            : current.description;
+
+        transaction(db, () => {
+          run('UPDATE organizations SET name = ? WHERE id = ?', name, u.org_id);
+          run(
+            `INSERT INTO org_settings(org_id, cnpj, email, phone, website, address_line, description)
+             VALUES(?,?,?,?,?,?,?)
+             ON CONFLICT(org_id) DO UPDATE SET
+               cnpj = excluded.cnpj,
+               email = excluded.email,
+               phone = excluded.phone,
+               website = excluded.website,
+               address_line = excluded.address_line,
+               description = excluded.description`,
+            u.org_id,
+            cnpj,
+            email,
+            phone,
+            website,
+            addressLine,
+            description
+          );
+          audit(u.org_id, u.id, 'org.updated', name);
+        });
+        return out(getOrgProfile(u.org_id));
+      }
+
+      if (m === 'GET' && p === '/api/admin/integrations') {
+        requireAdmin(u);
+        const cfg = getOrgIntegrations(u.org_id);
+        return out({
+          meet_url: cfg.MEET_URL,
+          remote_url: cfg.REMOTE_URL,
+          chat_url: cfg.CHAT_URL,
+          chat_model: cfg.CHAT_MODEL,
+          has_chat_token: cfg.has_chat_token,
+          rag: false
+        });
+      }
+
+      if (m === 'PATCH' && p === '/api/admin/integrations') {
+        requireAdmin(u);
+        const b = await readJson(req);
+        const current = getOrgIntegrations(u.org_id);
+        const meetUrl =
+          b.meet_url !== undefined
+            ? validateServiceUrl(b.meet_url, { allowEmpty: true })
+            : current.MEET_URL;
+        const remoteUrl =
+          b.remote_url !== undefined
+            ? validateServiceUrl(b.remote_url, { allowEmpty: true })
+            : current.REMOTE_URL;
+        const chatUrl =
+          b.chat_url !== undefined
+            ? validateServiceUrl(b.chat_url, { allowEmpty: true })
+            : current.CHAT_URL;
+        const chatModel =
+          b.chat_model !== undefined
+            ? String(b.chat_model || '').trim().slice(0, 120)
+            : current.CHAT_MODEL;
+        let chatToken = current.CHAT_TOKEN;
+        if (b.clear_chat_token === true) {
+          chatToken = '';
+        } else if (typeof b.chat_token === 'string' && b.chat_token.trim().length > 0) {
+          chatToken = b.chat_token.trim().slice(0, 500);
+        }
+
+        transaction(db, () => {
+          run(
+            `INSERT INTO org_settings(org_id, meet_url, remote_url, chat_url, chat_model, chat_token)
+             VALUES(?,?,?,?,?,?)
+             ON CONFLICT(org_id) DO UPDATE SET
+               meet_url = excluded.meet_url,
+               remote_url = excluded.remote_url,
+               chat_url = excluded.chat_url,
+               chat_model = excluded.chat_model,
+               chat_token = excluded.chat_token`,
+            u.org_id,
+            meetUrl,
+            remoteUrl,
+            chatUrl,
+            chatModel,
+            chatToken
+          );
+          audit(u.org_id, u.id, 'org.integrations_updated', `meet=${!!meetUrl},remote=${!!remoteUrl},chat=${!!(chatUrl && chatModel)}`);
+        });
+        meetFrameSrc = computeMeetFrameSrc();
+        if (chatUrl && chatModel) ensureAssistantBot(u.org_id);
+        const updated = getOrgIntegrations(u.org_id);
+        return out({
+          meet_url: updated.MEET_URL,
+          remote_url: updated.REMOTE_URL,
+          chat_url: updated.CHAT_URL,
+          chat_model: updated.CHAT_MODEL,
+          has_chat_token: updated.has_chat_token,
+          rag: false
+        });
+      }
+
+      if (m === 'GET' && p === '/api/admin/integrations/chat-models') {
+        requireAdmin(u);
+        const cfg = getOrgIntegrations(u.org_id);
+        const previewUrl = url.searchParams.get('chat_url');
+        const effectiveUrl = previewUrl ? validateServiceUrl(previewUrl) : cfg.CHAT_URL;
+        const models = await listMaiaModels({
+          CHAT_URL: effectiveUrl,
+          CHAT_TOKEN: cfg.CHAT_TOKEN
+        });
+        return out({ models });
+      }
+
+      // Open or create the user's private DM with Maia IA (acting as a real system user/contact)
+      if (m === 'POST' && p === '/api/assistant/conversation') {
+        const cfg = getOrgIntegrations(u.org_id);
+        if (!cfg.chat_enabled) {
+          fail(503, 'Maia Chat não configurado. Peça ao administrador para configurar em Configurações → Integrações.');
+        }
+        const bot = ensureAssistantBot(u.org_id);
+        const cid = transaction(db, () => {
+          const directKey = [u.id, bot.id].sort().join(':');
+          const existing = get('SELECT id FROM conversations WHERE direct_key = ?', directKey);
+          if (existing) return existing.id;
+          const newId = id();
+          const now = Date.now();
+          run(
+            'INSERT INTO conversations(id, org_id, type, title, direct_key) VALUES(?,?,?,?,?)',
+            newId,
+            u.org_id,
+            'direct',
+            '',
+            directKey
+          );
+          run("INSERT INTO members(conversation_id, user_id, role, joined_at) VALUES(?,?,'member',?)", newId, u.id, now);
+          run("INSERT INTO members(conversation_id, user_id, role, joined_at) VALUES(?,?,'member',?)", newId, bot.id, now);
+          return newId;
+        });
+        return out({ id: cid, bot_id: bot.id, bot_name: bot.name }, 201);
+      }
+
+      // Instant ad-hoc Maia Meet conference room (for sidebar Conference hub)
+      if (m === 'POST' && p === '/api/meet/instant') {
+        const cfg = getOrgIntegrations(u.org_id);
+        const inviteUrl = meetInvite(cfg);
+        const roomId = new URL(inviteUrl).searchParams.get('room');
+        audit(u.org_id, u.id, 'integration.meet_instant', roomId);
+        return out({
+          url: inviteUrl,
+          room_id: roomId,
+          warning: 'Sala Maia Meet criada. Compartilhe o link com os participantes autorizados.'
+        });
+      }
+
+      // Contacts & presence (includes Maia IA bot automatically when Maia Chat is enabled)
       if (m === 'GET' && p === '/api/contacts') {
+        const cfg = getOrgIntegrations(u.org_id);
+        if (cfg.chat_enabled) ensureAssistantBot(u.org_id);
         const onlineUsers = new Set();
         for (const [, peer] of peers) {
           if (peer.user.org_id !== u.org_id) continue;
@@ -886,9 +1149,20 @@ export function createApp(env = process.env) {
         }
         return out(
           all(
-            'SELECT id, name, address, department FROM users WHERE org_id = ? AND active = 1 ORDER BY name',
-            u.org_id
-          ).map((x) => ({ ...x, online: onlineUsers.has(x.id) }))
+            `SELECT id, name, address, department, is_bot
+             FROM users
+             WHERE org_id = ? AND active = 1 AND (is_bot = 0 OR ? = 1)
+             ORDER BY is_bot DESC, name`,
+            u.org_id,
+            cfg.chat_enabled ? 1 : 0
+          ).map((x) => ({
+            id: x.id,
+            name: x.name,
+            address: x.address,
+            department: x.department,
+            is_bot: Boolean(x.is_bot),
+            online: x.is_bot ? true : onlineUsers.has(x.id)
+          }))
         );
       }
 
@@ -1130,7 +1404,7 @@ export function createApp(env = process.env) {
         requireAdmin(u);
         return out(
           all(
-            'SELECT id, name, email, phone, department, address, active, role FROM users WHERE org_id = ? ORDER BY name',
+            'SELECT id, name, email, phone, department, address, active, role FROM users WHERE org_id = ? AND is_bot = 0 ORDER BY name',
             u.org_id
           )
         );
@@ -1526,7 +1800,7 @@ export function createApp(env = process.env) {
         }
         if (!digits) fail(400, 'Informe o endereço de 9 dígitos do Maia Remote para aprovar');
 
-        const inviteUrl = remoteInvite(env, digits);
+        const inviteUrl = remoteInvite(getOrgIntegrations(u.org_id), digits);
         run(
           "UPDATE remote_requests SET status = 'approved', target_label = ?, target_remote_address = ?, responded_at = ? WHERE id = ?",
           label,
@@ -1566,6 +1840,10 @@ export function createApp(env = process.env) {
                  SELECT users.id FROM users JOIN members mm ON users.id = mm.user_id
                  WHERE mm.conversation_id = c.id AND users.id <> ?
                ) ELSE NULL END AS peer_id,
+               CASE WHEN c.type = 'direct' THEN COALESCE((
+                 SELECT users.is_bot FROM users JOIN members mm ON users.id = mm.user_id
+                 WHERE mm.conversation_id = c.id AND users.id <> ?
+               ), 0) ELSE 0 END AS is_assistant,
                (SELECT count(*) FROM members mm WHERE mm.conversation_id = c.id) AS member_count,
                (SELECT count(*) FROM messages x WHERE x.conversation_id = c.id AND x.seq > m.last_read AND x.sender_id <> ? AND x.kind <> 'system' AND x.deleted_at IS NULL) AS unread,
                (SELECT max(seq) FROM messages x WHERE x.conversation_id = c.id) AS latest,
@@ -1577,13 +1855,14 @@ export function createApp(env = process.env) {
              FROM conversations c
              JOIN members m ON m.conversation_id = c.id
              WHERE c.org_id = ? AND m.user_id = ?
-             ORDER BY latest DESC, title`,
+             ORDER BY is_assistant DESC, latest DESC, title`,
+            u.id,
             u.id,
             u.id,
             u.id,
             u.org_id,
             u.id
-          )
+          ).map((row) => ({ ...row, is_assistant: Boolean(row.is_assistant) }))
         );
       }
 
@@ -1779,11 +2058,88 @@ export function createApp(env = process.env) {
 
       // Conversation actions
       const match = p.match(
-        /^\/api\/conversations\/([a-f0-9-]+)\/(messages|read|delivered|upload|meet|members|typing|calls|remote-requests)$/
+        /^\/api\/conversations\/([a-f0-9-]+)\/(messages|read|delivered|upload|meet|members|typing|calls|remote-requests|assistant-reply)$/
       );
       if (match) {
         const [, cid, action] = match;
         const conv = getMember(u, cid);
+
+        // Stream Maia IA reply directly inside the user's private DM with the Maia IA bot user
+        if (m === 'POST' && action === 'assistant-reply') {
+          if (conv.type !== 'direct') fail(400, 'Assistente disponível apenas na conversa direta com Maia IA');
+          const bot = get(
+            `SELECT u.* FROM users u JOIN members m ON m.user_id = u.id
+             WHERE m.conversation_id = ? AND u.id <> ? AND u.is_bot = 1`,
+            cid,
+            u.id
+          );
+          if (!bot) fail(400, 'Esta conversa não é com o assistente Maia IA');
+          const cfg = getOrgIntegrations(u.org_id);
+          if (!cfg.chat_enabled) fail(503, 'Maia Chat não configurado');
+          if (aiBusy.has(u.id)) fail(429, 'Aguarde a resposta anterior da Maia IA');
+          aiBusy.add(u.id);
+
+          // Gather recent turns strictly from THIS private Maia IA DM (never coworker chats)
+          const recent = all(
+            `SELECT sender_id, body FROM messages
+             WHERE conversation_id = ? AND deleted_at IS NULL AND kind = 'text' AND body <> ''
+             ORDER BY seq DESC LIMIT 12`,
+            cid
+          ).reverse();
+          if (!recent.length) {
+            aiBusy.delete(u.id);
+            fail(400, 'Envie uma mensagem para a Maia IA primeiro');
+          }
+          const chatMessages = recent.map((row) => ({
+            role: row.sender_id === bot.id ? 'assistant' : 'user',
+            content: row.body
+          }));
+
+          const controller = new AbortController();
+          res.on('close', () => {
+            if (!res.writableEnded) controller.abort();
+          });
+
+          res.writeHead(200, {
+            'Content-Type': 'text/event-stream; charset=utf-8',
+            'Cache-Control': 'no-cache, no-transform',
+            Connection: 'keep-alive',
+            'X-Accel-Buffering': 'no'
+          });
+
+          try {
+            const fullAnswer = await streamMaia(cfg, chatMessages, {
+              signal: controller.signal,
+              onDelta(delta) {
+                if (!res.writableEnded) {
+                  res.write(`data: ${JSON.stringify({ delta })}\n\n`);
+                }
+              }
+            });
+            let saved = null;
+            if (fullAnswer && fullAnswer.trim()) {
+              saved = insertMessage(bot, cid, fullAnswer.trim(), 'ai:' + id(), { kind: 'text' }).message;
+              audit(u.org_id, u.id, 'integration.chat_bot_reply', cid);
+              notifyChange(cid);
+            }
+            if (!res.writableEnded) {
+              if (saved) res.write(`data: ${JSON.stringify({ message: saved })}\n\n`);
+              res.write('data: [DONE]\n\n');
+              res.end();
+            }
+          } catch (err) {
+            if (!controller.signal.aborted && !res.writableEnded) {
+              res.write(
+                `data: ${JSON.stringify({ error: err.status ? err.message : 'Maia Chat indisponível' })}\n\n`
+              );
+              res.write('data: [DONE]\n\n');
+              res.end();
+            }
+          } finally {
+            aiBusy.delete(u.id);
+          }
+          return;
+        }
 
         if (m === 'POST' && action === 'typing') {
           limit(`typing:${u.id}:${cid}`, 30);
@@ -1802,7 +2158,7 @@ export function createApp(env = process.env) {
           );
           if (existing) fail(409, 'Já existe uma chamada ativa nesta conversa');
 
-          const roomUrl = meetInvite(env);
+          const roomUrl = meetInvite(getOrgIntegrations(u.org_id));
           const roomId = new URL(roomUrl).searchParams.get('room');
           const callId = id();
           const now = Date.now();
@@ -1861,6 +2217,7 @@ export function createApp(env = process.env) {
             cid,
             Date.now() - REMOTE_REQUEST_TTL_MS
           );
+          const cfg = getOrgIntegrations(u.org_id);
           const rows = all(
             `SELECT rr.*, req_u.name AS requester_name, tgt_u.name AS target_name
              FROM remote_requests rr
@@ -1873,15 +2230,16 @@ export function createApp(env = process.env) {
           ).map((row) => ({
             ...row,
             connect_url:
-              row.status === 'approved' && row.target_remote_address && env.REMOTE_URL
-                ? remoteInvite(env, row.target_remote_address)
+              row.status === 'approved' && row.target_remote_address && cfg.REMOTE_URL
+                ? remoteInvite(cfg, row.target_remote_address)
                 : null
           }));
           return out(rows);
         }
 
         if (m === 'POST' && action === 'remote-requests') {
-          if (!env.REMOTE_URL) fail(503, 'Integração Maia Remote não configurada');
+          const cfg = getOrgIntegrations(u.org_id);
+          if (!cfg.REMOTE_URL) fail(503, 'Integração Maia Remote não configurada');
           const b = await readJson(req);
           const targetId = str(b.target_user_id, 80);
           if (targetId === u.id) fail(400, 'Selecione outro participante da conversa');
@@ -2220,7 +2578,7 @@ export function createApp(env = process.env) {
         }
 
         if (m === 'POST' && action === 'meet') {
-          const inviteUrl = meetInvite(env);
+          const inviteUrl = meetInvite(getOrgIntegrations(u.org_id));
           const roomId = new URL(inviteUrl).searchParams.get('room');
           audit(u.org_id, u.id, 'integration.meet_invite', cid);
           return out({
@@ -2268,7 +2626,7 @@ export function createApp(env = process.env) {
       if (m === 'POST' && p === '/api/integrations/remote') {
         const b = await readJson(req);
         const digits = normalizeRemoteAddress(b.address);
-        const inviteUrl = remoteInvite(env, b.address);
+        const inviteUrl = remoteInvite(getOrgIntegrations(u.org_id), b.address);
         audit(u.org_id, u.id, 'integration.remote_request', digits || 'invalid');
         return out({
           url: inviteUrl,
@@ -2300,10 +2658,11 @@ export function createApp(env = process.env) {
         const b = await readJson(req);
         const prompt = str(b.prompt, MAX_MESSAGE_CHARS);
         const saveHistory = b.save_history !== false;
+        const cfg = getOrgIntegrations(u.org_id);
         if (aiBusy.has(u.id)) fail(429, 'Aguarde a resposta anterior');
         aiBusy.add(u.id);
         try {
-          const answer = await askMaia(env, prompt);
+          const answer = await askMaia(cfg, prompt);
           if (saveHistory && answer) {
             run(
               'INSERT INTO ai_history(id, org_id, user_id, prompt, answer, created) VALUES(?,?,?,?,?,?)',
@@ -2327,8 +2686,9 @@ export function createApp(env = process.env) {
         const b = await readJson(req);
         const prompt = str(b.prompt, MAX_MESSAGE_CHARS);
         const saveHistory = b.save_history !== false;
-        if (!env.CHAT_URL || !env.CHAT_MODEL || !env.CHAT_TOKEN) {
-          fail(503, 'Maia Chat exige modelo e credencial');
+        const cfg = getOrgIntegrations(u.org_id);
+        if (!cfg.chat_enabled) {
+          fail(503, 'Maia Chat não configurado');
         }
         if (aiBusy.has(u.id)) fail(429, 'Aguarde a resposta anterior');
         aiBusy.add(u.id);
@@ -2346,7 +2706,7 @@ export function createApp(env = process.env) {
         });
 
         try {
-          const fullAnswer = await streamMaia(env, prompt, {
+          const fullAnswer = await streamMaia(cfg, prompt, {
             signal: controller.signal,
             onDelta(delta) {
               if (!res.writableEnded) {

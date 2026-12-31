@@ -1,4 +1,4 @@
-# HTTP contract v0.4
+# HTTP contract v0.5
 All paths under `/api` except `/ws` and public shell (`/`, `/theme.js`, `/app.js`, `/style.css`, `/manifest.webmanifest`, `/sw.js`, `/icon*.png`). JSON except raw upload/download, CSV audit export, and SSE chat stream. Every non-GET/HEAD mutation requires exact `Origin`. Session via cookie `maia_session` (`HttpOnly; SameSite=Strict`; `Secure` under HTTPS, sliding renewal while active). Pending self-service onboarding uses temporary `HttpOnly` cookie `maia_pending_req`. UTC epoch milliseconds. IDs opaque UUIDs except public 9-digit Work address. Errors `{"error":"message"}` with `400/401/403/404/409/410/413/415/422/423/429/502/503`. `429` includes `Retry-After`. `423` indicates a screen-locked device. `201` on create.
 
 |Method/path|Body/query|Result|
@@ -17,7 +17,14 @@ All paths under `/api` except `/ws` and public shell (`/`, `/theme.js`, `/app.js
 |POST /device/pin|pin (4-12 chars or empty to clear), current_pin?|ok,has_pin|
 |POST /device/lock|{}|ok,locked (closes WS; blocks non-unlock endpoints with 423)|
 |POST /device/unlock|pin?|ok,locked (rate-limited; allowed while locked)|
-|GET /contacts|-|id,name,address,department,online[]|
+|GET /org|-|company profile (name,cnpj,email,phone,website,address_line,description)|
+|PATCH /admin/org|name?,cnpj?,email?,phone?,website?,address_line?,description?|updated company profile (admin only)|
+|GET /admin/integrations|-|meet_url,remote_url,chat_url,chat_model,has_chat_token,rag (admin only; token never returned)|
+|PATCH /admin/integrations|meet_url?,remote_url?,chat_url?,chat_model?,chat_token?,clear_chat_token?|updated integrations + dynamic CSP `frame-src` (admin only)|
+|GET /admin/integrations/chat-models|chat_url?|available models from Maia Chat `GET /v1/models` (admin only)|
+|POST /assistant/conversation|{}|opens/creates private DM with org's `Maia IA` bot user (201)|
+|POST /meet/instant|{}|ad-hoc Maia Meet room url,room_id (32-char hex),warning|
+|GET /contacts|-|id,name,address,department,is_bot,online[] (includes `Maia IA` when Chat configured)|
 |GET /devices|-|id,label,created,expires,revoked,last_seen,locked_at,current[]|
 |POST /devices/revoke|id|ok (closes WS, writes audit)|
 |GET /remote/devices|-|user's own registered Maia Remote workstations[]|
@@ -57,6 +64,7 @@ All paths under `/api` except `/ws` and public shell (`/`, `/theme.js`, `/app.js
 |POST /conversations/{id}/upload|name,client_id,kind?,duration_ms? query; raw body <=10 MiB|message (201, or 200 on duplicate client_id; magic-byte + scanner + org quota enforced)|
 |POST /conversations/{id}/meet|{}|url,room_id (32-char hex compatible with Maia Meet),warning|
 |POST /conversations/{id}/calls|mode (`audio`\|`video`)|call,url,room_id,warning (201; ringing timeout auto-marks missed)|
+|POST /conversations/{id}/assistant-reply|{}|SSE stream of Maia IA reply inside caller's private Maia IA DM; commits durable bot message (`rag_enabled: false`)|
 |GET /conversations/{id}/remote-requests|-|recent Remote consent requests in conversation[]|
 |POST /conversations/{id}/remote-requests|target_user_id,reason?|request (201)|
 |GET /attachments/{id}|-|private binary download (`application/octet-stream`, `Content-Disposition: attachment`; 404 if missing on disk)|

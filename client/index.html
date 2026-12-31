@@ -160,6 +160,11 @@
         <button id="globalSearch" type="button" title="Buscar mensagens">Buscar</button>
       </div>
 
+      <div class="actions actions-tools">
+        <button id="sidebarMeet" type="button" title="Conferência Maia Meet">📹 Conferência</button>
+        <button id="sidebarRemote" type="button" title="Suporte remoto Maia Remote">🖥 Suporte</button>
+      </div>
+
       <div class="filter-wrap">
         <input id="filter" type="search" placeholder="Filtrar conversas" aria-label="Filtrar conversas">
       </div>
@@ -186,6 +191,25 @@
       </header>
 
       <div id="remoteBanner" class="remote-banner" hidden role="region" aria-live="polite"></div>
+
+      <section id="conferencePanel" class="conference-panel" hidden aria-label="Conferência Maia Meet">
+        <div class="conference-bar">
+          <strong id="conferenceTitle">📹 Conferência Maia Meet</strong>
+          <div class="spacer"></div>
+          <button id="confCopyBtn" type="button">Copiar link</button>
+          <button id="confShareBtn" type="button" hidden>Enviar no chat</button>
+          <a id="confPopoutLink" href="#" target="_blank" rel="noopener noreferrer" class="btn-link">Nova aba</a>
+          <button id="confMinimizeBtn" type="button">Chat</button>
+          <button id="confCloseBtn" type="button" class="btn-danger-ghost">Encerrar</button>
+        </div>
+        <iframe
+          id="meetFrame"
+          title="Sala de conferência Maia Meet"
+          allow="camera; microphone; display-capture; fullscreen; autoplay"
+          referrerpolicy="no-referrer"
+        ></iframe>
+      </section>
+
       <div id="dropOverlay" class="drop-overlay" hidden>Solte o arquivo aqui para enviar (máx. 10 MiB)</div>
 
       <div id="messages" aria-live="polite">
@@ -217,6 +241,7 @@
           <input id="file" type="file" hidden>
         </label>
         <button id="recordBtn" type="button" class="icon-btn" title="Gravar mensagem de áudio" aria-label="Gravar mensagem de áudio">🎤</button>
+        <input id="audioFile" type="file" accept="audio/*,.ogg,.mp3,.webm" hidden>
         <textarea id="body" rows="1" placeholder="Escreva uma mensagem (Enter envia, Shift+Enter quebra linha)" aria-label="Mensagem" maxlength="8000"></textarea>
         <button id="sendBtn" type="submit" class="btn-primary">Enviar</button>
       </form>
