@@ -75,26 +75,23 @@ function buildChatRequest(env, messagesOrPrompt, { stream }) {
   url.pathname = url.pathname.replace(/\/$/, '') + '/v1/chat/completions';
   url.search = '';
   const model = (env.CHAT_MODEL || '').trim();
-  if (!model) {
-    throw Object.assign(Error('Maia Chat exige um modelo configurado (ex.: qwen2.5:3b)'), {
-      status: 503
-    });
-  }
   const messages = Array.isArray(messagesOrPrompt)
     ? messagesOrPrompt
     : [{ role: 'user', content: String(messagesOrPrompt) }];
+
+  const payload = {
+    messages,
+    stream: Boolean(stream),
+    rag_enabled: false,
+    max_tokens: 1024
+  };
+  if (model) payload.model = model;
 
   // Never share coworker conversation history automatically; upstream RAG is deployment-wide, not ACL-aware.
   return {
     url,
     headers: buildChatHeaders(env),
-    body: JSON.stringify({
-      model,
-      messages,
-      stream: Boolean(stream),
-      rag_enabled: false,
-      max_tokens: 1024
-    })
+    body: JSON.stringify(payload)
   };
 }
 

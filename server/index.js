@@ -480,7 +480,7 @@ export function createApp(env = process.env) {
       has_chat_token: Boolean(CHAT_TOKEN),
       meet_enabled: Boolean(MEET_URL),
       remote_enabled: Boolean(REMOTE_URL),
-      chat_enabled: Boolean(CHAT_URL && CHAT_MODEL)
+      chat_enabled: Boolean(CHAT_URL)
     };
   };
 
@@ -521,6 +521,31 @@ export function createApp(env = process.env) {
       bot = get('SELECT * FROM users WHERE id = ?', botId);
     }
     return bot;
+  };
+
+  const ensureAssistantConversation = (u) => {
+    const bot = ensureAssistantBot(u.org_id);
+    const directKey = [u.id, bot.id].sort().join(':');
+    const existing = get('SELECT id FROM conversations WHERE direct_key = ?', directKey);
+    if (existing) return { id: existing.id, bot };
+    const newId = transaction(db, () => {
+      const again = get('SELECT id FROM conversations WHERE direct_key = ?', directKey);
+      if (again) return again.id;
+      const cid = id();
+      const now = Date.now();
+      run(
+        'INSERT INTO conversations(id, org_id, type, title, direct_key) VALUES(?,?,?,?,?)',
+        cid,
+        u.org_id,
+        'direct',
+        '',
+        directKey
+      );
+      run("INSERT INTO members(conversation_id, user_id, role, joined_at) VALUES(?,?,'member',?)", cid, u.id, now);
+      run("INSERT INTO members(conversation_id, user_id, role, joined_at) VALUES(?,?,'member',?)", cid, bot.id, now);
+      return cid;
+    });
+    return { id: newId, bot };
   };
 
   const wss = new WebSocketServer({ noServer: true, maxPayload: 1024, perMessageDeflate: false });
@@ -1069,10 +1094,10 @@ export function createApp(env = process.env) {
             chatModel,
             chatToken
           );
-          audit(u.org_id, u.id, 'org.integrations_updated', `meet=${!!meetUrl},remote=${!!remoteUrl},chat=${!!(chatUrl && chatModel)}`);
+          audit(u.org_id, u.id, 'org.integrations_updated', `meet=${!!meetUrl},remote=${!!remoteUrl},chat=${!!chatUrl}`);
         });
         meetFrameSrc = computeMeetFrameSrc();
-        if (chatUrl && chatModel) ensureAssistantBot(u.org_id);
+        if (chatUrl) ensureAssistantBot(u.org_id);
         const updated = getOrgIntegrations(u.org_id);
         return out({
           meet_url: updated.MEET_URL,
@@ -1102,25 +1127,7 @@ export function createApp(env = process.env) {
         if (!cfg.chat_enabled) {
           fail(503, 'Maia Chat não configurado. Peça ao administrador para configurar em Configurações → Integrações.');
         }
-        const bot = ensureAssistantBot(u.org_id);
-        const cid = transaction(db, () => {
-          const directKey = [u.id, bot.id].sort().join(':');
-          const existing = get('SELECT id FROM conversations WHERE direct_key = ?', directKey);
-          if (existing) return existing.id;
-          const newId = id();
-          const now = Date.now();
-          run(
-            'INSERT INTO conversations(id, org_id, type, title, direct_key) VALUES(?,?,?,?,?)',
-            newId,
-            u.org_id,
-            'direct',
-            '',
-            directKey
-          );
-          run("INSERT INTO members(conversation_id, user_id, role, joined_at) VALUES(?,?,'member',?)", newId, u.id, now);
-          run("INSERT INTO members(conversation_id, user_id, role, joined_at) VALUES(?,?,'member',?)", newId, bot.id, now);
-          return newId;
-        });
+        const { id: cid, bot } = ensureAssistantConversation(u);
         return out({ id: cid, bot_id: bot.id, bot_name: bot.name }, 201);
       }
 
@@ -1824,8 +1831,11 @@ export function createApp(env = process.env) {
         return out({ request: updated, url: inviteUrl });
       }
 
-      // Conversations list & creation
+      // Conversations list & creation (auto-pins user's private Maia IA DM when Maia Chat is configured)
       if (m === 'GET' && p === '/api/conversations') {
+        if (getOrgIntegrations(u.org_id).chat_enabled) {
+          ensureAssistantConversation(u);
+        }
         return out(
           all(
             `SELECT

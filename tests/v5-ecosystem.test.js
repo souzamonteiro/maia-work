@@ -160,6 +160,19 @@ test('v5: company profile editing, admin integrations config (write-only token +
   assert.equal(instant.status, 200);
   assert.match(instant.data.room_id, /^[a-f0-9]{32}$/);
 
+  // 2b. Setting ONLY chat_url (empty chat_model + empty token) automatically enables Maia IA
+  //     and auto-pins Maia IA at the top of every user's /api/conversations!
+  const minimalChat = await req(
+    '/api/admin/integrations',
+    'PATCH',
+    { chat_url: chatBase, chat_model: '', clear_chat_token: true },
+    A
+  );
+  assert.equal(minimalChat.status, 200);
+  const autoConvsBob = (await req('/api/conversations', 'GET', undefined, B)).data;
+  assert.ok(autoConvsBob.length >= 1 && autoConvsBob[0].is_assistant === true, 'Maia IA must appear automatically in every user conversation list');
+  assert.equal(autoConvsBob[0].title, 'Maia IA');
+
   // 3. Maia IA appears as a real contact (is_bot:true, online:true), excluded from human admin directory/quota
   const contacts = (await req('/api/contacts', 'GET', undefined, A)).data;
   const botContact = contacts.find((c) => c.is_bot);

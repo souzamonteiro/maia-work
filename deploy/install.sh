@@ -24,6 +24,7 @@ NODE_BIN="${NODE_BIN:-}"
 MEET_URL="${MEET_URL:-}"
 REMOTE_URL="${REMOTE_URL:-}"
 CHAT_URL="${CHAT_URL:-}"
+CHAT_MODEL="${CHAT_MODEL:-}"
 DRY_RUN=0
 
 INSTALL_ROOT="/opt/maia-work"
@@ -59,6 +60,9 @@ while [[ $# -gt 0 ]]; do
     --chat-url)
       [[ $# -ge 2 ]] || { echo "Missing value for --chat-url" >&2; exit 1; }
       CHAT_URL="$2"; shift 2 ;;
+    --chat-model)
+      [[ $# -ge 2 ]] || { echo "Missing value for --chat-model" >&2; exit 1; }
+      CHAT_MODEL="$2"; shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
     *) echo "Unknown argument: $1" >&2; exit 1 ;;
   esac
@@ -176,7 +180,7 @@ SCANNER_FAIL_CLOSED=0
 MEET_URL=${MEET_URL}
 REMOTE_URL=${REMOTE_URL}
 CHAT_URL=${CHAT_URL}
-CHAT_MODEL=
+CHAT_MODEL=${CHAT_MODEL}
 CHAT_TOKEN=
 SMTP_HOST=
 SMTP_PORT=587
@@ -200,6 +204,7 @@ else
   update_env_key "MEET_URL" "${MEET_URL}"
   update_env_key "REMOTE_URL" "${REMOTE_URL}"
   update_env_key "CHAT_URL" "${CHAT_URL}"
+  update_env_key "CHAT_MODEL" "${CHAT_MODEL}"
 fi
 
 chmod 0640 "${ENV_FILE}"

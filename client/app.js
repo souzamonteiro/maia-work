@@ -2819,7 +2819,7 @@ async function openSettingsModal(focusSection = null) {
     const chatModelIn = el('input');
     chatModelIn.name = 'chat_model';
     chatModelIn.value = intCfg.chat_model || '';
-    chatModelIn.placeholder = 'Ex.: qwen2.5:3b';
+    chatModelIn.placeholder = 'Opcional — vazio usa o modelo padrão do Maia Chat';
     const modelsRow = el('div', undefined, 'row-actions');
     const modelsHint = el('small', '');
     modelsRow.append(
@@ -2877,6 +2877,7 @@ async function openSettingsModal(focusSection = null) {
         $('sidebarMeet').hidden = !me.integrations.meet && me.role !== 'admin';
         $('sidebarRemote').hidden = !me.integrations.remote && me.role !== 'admin';
         updateChatHeader();
+        await refreshList();
         setStatus('Integrações Maia atualizadas com sucesso.');
         await openSettingsModal('integrations');
       });
