@@ -417,10 +417,10 @@ test('P0: versioned SQLite migration upgrades real v1 database to v2 preserving 
       .run('m1', 'c1', 'u1', 'cid-1', 'mensagem antiga', 1700000000000);
     legacy.close();
 
-    // Open with openDb() -> must auto-migrate v1 -> v3 without losing any data
+    // Open with openDb() -> must auto-migrate v1 -> v4 without losing any data
     const upgraded = openDb(dbPath);
     try {
-      assert.equal(getSchemaVersion(upgraded), 3);
+      assert.equal(getSchemaVersion(upgraded), 4);
       const msg = upgraded.prepare('SELECT body, kind FROM messages WHERE id = ?').get('m1');
       assert.equal(msg.body, 'mensagem antiga');
       assert.equal(msg.kind, 'text');

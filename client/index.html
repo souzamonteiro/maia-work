@@ -13,21 +13,99 @@
   <script src="/app.js" type="module"></script>
 </head>
 <body>
-  <section id="activation" class="auth-card" hidden aria-labelledby="activationHeading">
+  <section id="firstSetup" class="auth-card" hidden aria-labelledby="setupHeading">
     <span class="brand">MAIA / WORK</span>
-    <h1 id="activationHeading">Ative seu dispositivo</h1>
-    <p class="muted">Solicite um código de ativação ao administrador da empresa. O código expira em 15 minutos e funciona apenas uma vez.</p>
-    <form id="activate" class="stack">
+    <h1 id="setupHeading">Configuração inicial da empresa</h1>
+    <p class="muted">Crie a organização e a conta do primeiro administrador. Seu Maia ID permanente de 9 dígitos será gerado automaticamente.</p>
+    <form id="setupForm" class="stack">
       <label class="field">
-        <span>Código de ativação</span>
-        <input name="code" required autocomplete="off" spellcheck="false" placeholder="Cole o código fornecido">
+        <span>Nome da empresa</span>
+        <input name="organization" required maxlength="120" placeholder="Ex.: EcoSystem">
+      </label>
+      <label class="field">
+        <span>Seu nome completo</span>
+        <input name="name" required maxlength="120" placeholder="Ex.: Roberto Monteiro">
+      </label>
+      <label class="field">
+        <span>E-mail corporativo</span>
+        <input name="email" type="email" required maxlength="160" placeholder="voce@empresa.com.br">
+      </label>
+      <label class="field">
+        <span>Telefone / WhatsApp</span>
+        <input name="phone" type="tel" required maxlength="40" placeholder="(11) 99999-9999">
       </label>
       <label class="field">
         <span>Nome deste dispositivo</span>
-        <input name="label" value="Meu navegador" required maxlength="80" placeholder="Ex.: PC Recepção ou Celular">
+        <input name="label" required maxlength="80" placeholder="Ex.: Notebook Roberto">
       </label>
-      <button type="submit" class="btn-primary">Ativar dispositivo</button>
+      <button type="submit" class="btn-primary">Criar empresa e entrar</button>
     </form>
+    <p class="status" id="setupStatus" role="alert"></p>
+  </section>
+
+  <section id="waitingApproval" class="auth-card" hidden aria-labelledby="waitingHeading">
+    <span class="brand">MAIA / WORK</span>
+    <h1 id="waitingHeading">Aguardando aprovação</h1>
+    <p id="waitingSubtitle" class="muted">Sua solicitação foi enviada ao administrador. Assim que aprovada, este navegador entrará automaticamente com seu Maia ID permanente.</p>
+    <div id="waitingDetails" class="notice"></div>
+    <div class="row-actions">
+      <button id="checkApprovalBtn" type="button" class="btn-primary">Verificar agora</button>
+      <button id="cancelRequestBtn" type="button" class="btn-ghost">Corrigir dados</button>
+      <button id="waitingHasCodeBtn" type="button" class="btn-ghost">Usar código</button>
+    </div>
+    <p class="status" id="waitingStatus" role="alert"></p>
+  </section>
+
+  <section id="activation" class="auth-card" hidden aria-labelledby="activationHeading">
+    <span class="brand">MAIA / WORK <small id="welcomeOrg"></small></span>
+    <h1 id="activationHeading">Entrar no Maia Work</h1>
+    <div class="auth-tabs" role="tablist" aria-label="Forma de acesso">
+      <button id="tabRequest" type="button" role="tab" aria-selected="true" class="active">Solicitar acesso</button>
+      <button id="tabCode" type="button" role="tab" aria-selected="false">Já tenho um código</button>
+    </div>
+
+    <div id="panelRequest">
+      <p class="muted">Informe seus dados abaixo. Após a aprovação do administrador, este dispositivo será autorizado permanentemente e entrará automaticamente.</p>
+      <form id="requestAccessForm" class="stack">
+        <label class="field">
+          <span>Nome completo</span>
+          <input name="name" required maxlength="120" placeholder="Ex.: Maria Silva">
+        </label>
+        <label class="field">
+          <span>E-mail corporativo</span>
+          <input name="email" type="email" required maxlength="160" placeholder="maria@empresa.com.br">
+        </label>
+        <label class="field">
+          <span>Telefone / WhatsApp</span>
+          <input name="phone" type="tel" required maxlength="40" placeholder="(11) 99999-9999">
+        </label>
+        <label class="field">
+          <span>Departamento (opcional)</span>
+          <input name="department" maxlength="100" placeholder="Ex.: Comercial, Logística">
+        </label>
+        <label class="field">
+          <span>Nome deste dispositivo</span>
+          <input name="label" required maxlength="80" placeholder="Ex.: Celular Maria ou PC Recepção">
+        </label>
+        <button type="submit" class="btn-primary">Solicitar acesso</button>
+      </form>
+    </div>
+
+    <div id="panelCode" hidden>
+      <p class="muted">Se o administrador já forneceu um código de ativação único (válido por 15 minutos), informe-o abaixo.</p>
+      <form id="activate" class="stack">
+        <label class="field">
+          <span>Código de ativação</span>
+          <input name="code" required autocomplete="off" spellcheck="false" placeholder="Cole o código fornecido">
+        </label>
+        <label class="field">
+          <span>Nome deste dispositivo</span>
+          <input name="label" value="Meu navegador" required maxlength="80" placeholder="Ex.: PC Recepção ou Celular">
+        </label>
+        <button type="submit" class="btn-primary">Ativar dispositivo</button>
+      </form>
+    </div>
+
     <p class="status" id="activationStatus" role="alert"></p>
   </section>
 
@@ -73,6 +151,8 @@
           <button id="address" type="button" class="link-subtle" title="Copiar seu Maia ID"></button>
         </div>
       </div>
+
+      <button id="approvalsBtn" type="button" class="approvals-banner" hidden>Aprovações pendentes</button>
 
       <div class="actions">
         <button id="contacts" type="button">Contatos</button>

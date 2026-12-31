@@ -1,11 +1,17 @@
-# HTTP contract v0.3
-All paths under `/api` except `/ws` and public shell (`/`, `/theme.js`, `/app.js`, `/style.css`, `/manifest.webmanifest`, `/sw.js`, `/icon*.png`). JSON except raw upload/download, CSV audit export, and SSE chat stream. Every non-GET/HEAD mutation requires exact `Origin`. Session via cookie `maia_session` (`HttpOnly; SameSite=Strict`; `Secure` under HTTPS). UTC epoch milliseconds. IDs opaque UUIDs except public 9-digit Work address. Errors `{"error":"message"}` with `400/401/403/404/409/410/413/415/422/423/429/502/503`. `429` includes `Retry-After`. `423` indicates a screen-locked device. `201` on create.
+# HTTP contract v0.4
+All paths under `/api` except `/ws` and public shell (`/`, `/theme.js`, `/app.js`, `/style.css`, `/manifest.webmanifest`, `/sw.js`, `/icon*.png`). JSON except raw upload/download, CSV audit export, and SSE chat stream. Every non-GET/HEAD mutation requires exact `Origin`. Session via cookie `maia_session` (`HttpOnly; SameSite=Strict`; `Secure` under HTTPS, sliding renewal while active). Pending self-service onboarding uses temporary `HttpOnly` cookie `maia_pending_req`. UTC epoch milliseconds. IDs opaque UUIDs except public 9-digit Work address. Errors `{"error":"message"}` with `400/401/403/404/409/410/413/415/422/423/429/502/503`. `429` includes `Retry-After`. `423` indicates a screen-locked device. `201` on create.
 
 |Method/path|Body/query|Result|
 |---|---|---|
 |GET /health|-|status,version,uptime_ms,schema_version,ws_peers|
+|GET /setup/status|-|initialized,organization,mailer_configured|
+|POST /setup|organization,name,email,phone?,label?|ok,organization,address + Set-Cookie (201; atomic one-time setup when 0 users exist, 409 thereafter)|
+|POST /access-requests|name,email,phone,department?,label?|id,status,expires + Set-Cookie `maia_pending_req` (201; notifies online admins via WS)|
+|GET /access-requests/status|-|pending/approved/rejected/none status for caller's `maia_pending_req` cookie|
+|POST /access-requests/claim|{}|ok + Set-Cookie `maia_session` (single-use claim once approved by admin)|
+|POST /access-requests/cancel|{}|ok + clears `maia_pending_req` cookie|
 |POST /activate|code,label|ok + Set-Cookie (enforces per-user device quota)|
-|GET /me|-|id,device_id,name,address,role,department,organization,locked,has_pin,integrations (allowed while locked)|
+|GET /me|-|id,device_id,name,address,role,department,organization,locked,has_pin,pending_access_requests,integrations (allowed while locked)|
 |POST /logout|{}|ok + cleared cookie (allowed while locked)|
 |POST /device/rotate|{}|ok + rotated Set-Cookie (invalidates previous token and closes old WS)|
 |POST /device/pin|pin (4-12 chars or empty to clear), current_pin?|ok,has_pin|
@@ -17,6 +23,9 @@ All paths under `/api` except `/ws` and public shell (`/`, `/theme.js`, `/app.js
 |GET /remote/devices|-|user's own registered Maia Remote workstations[]|
 |POST /remote/devices|label,address (9 digits)|workstation (201; max 20 per user)|
 |DELETE /remote/devices/{id}|-|ok|
+|GET /admin/access-requests|-|pending and recent self-service access requests (admin only)|
+|POST /admin/access-requests/{id}/approve|{}|ok,user_id,address,created_new_user,email_sent,fallback_code (admin only)|
+|POST /admin/access-requests/{id}/reject|{}|ok,status (admin only)|
 |GET /admin/users|-|org users including email/phone, admin only|
 |POST /admin/users|name,email,phone?,department?|id,code (201; enforces org max_users quota)|
 |POST /admin/activate|id|code|

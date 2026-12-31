@@ -22,13 +22,17 @@ import {
   streamMaia,
   assertRagDisabled
 } from './integrations.js';
+import { sendMail, isMailerConfigured } from './mailer.js';
 
 const CLIENT_ROOT = fileURLToPath(new URL('../client/', import.meta.url));
-const APP_VERSION = '0.3.0';
+const APP_VERSION = '0.4.0';
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 const MAX_JSON_BYTES = 65_536;
 const MAX_MESSAGE_CHARS = 8_000;
-const SESSION_TTL_MS = 30 * 86_400_000;
+const SESSION_TTL_MS = 365 * 86_400_000;
+const SESSION_MAX_AGE_SEC = 365 * 86_400;
+const ACCESS_REQ_TTL_MS = 72 * 3_600_000;
+const ACCESS_REQ_MAX_AGE_SEC = 72 * 3_600;
 const REMOTE_REQUEST_TTL_MS = 15 * 60 * 1000;
 
 const STATIC_MAP = {
@@ -99,6 +103,9 @@ const readJson = async (req) => {
 const readSessionCookie = (req) =>
   String(req.headers.cookie || '').match(/(?:^|;\s*)maia_session=([A-Za-z0-9_-]{43})(?:;|$)/)?.[1];
 
+const readPendingReqCookie = (req) =>
+  String(req.headers.cookie || '').match(/(?:^|;\s*)maia_pending_req=([A-Za-z0-9_-]{43})(?:;|$)/)?.[1];
+
 const escapeLike = (term) => term.replace(/[\\%_]/g, (ch) => '\\' + ch);
 
 const escapeCsvField = (value) => {
@@ -143,7 +150,7 @@ export function createApp(env = process.env) {
     const t = readSessionCookie(req);
     if (!t) return null;
     const row = get(
-      `SELECT u.*, d.id AS device_id, d.locked_at AS device_locked_at, d.pin_hash AS device_pin_hash
+      `SELECT u.*, d.id AS device_id, d.expires AS device_expires, d.locked_at AS device_locked_at, d.pin_hash AS device_pin_hash
        FROM devices d
        JOIN users u ON u.id = d.user_id
        WHERE d.hash = ? AND d.revoked IS NULL AND d.expires > ? AND u.active = 1`,
@@ -155,7 +162,15 @@ export function createApp(env = process.env) {
       const prev = lastSeenMemo.get(row.device_id) || 0;
       if (now - prev > 60_000) {
         lastSeenMemo.set(row.device_id, now);
-        run('UPDATE devices SET last_seen = ? WHERE id = ?', now, row.device_id);
+        // Sliding renewal keeps active authorized devices signed in until explicitly revoked
+        const nextExpires =
+          row.device_expires - now < SESSION_TTL_MS / 2 ? now + SESSION_TTL_MS : row.device_expires;
+        run(
+          'UPDATE devices SET last_seen = ?, expires = ? WHERE id = ?',
+          now,
+          nextExpires,
+          row.device_id
+        );
       }
     }
     return row || null;
@@ -200,6 +215,24 @@ export function createApp(env = process.env) {
 
   const orgUserIds = (orgId) =>
     all('SELECT id FROM users WHERE org_id = ? AND active = 1', orgId).map((x) => x.id);
+
+  const orgAdminIds = (orgId) =>
+    all("SELECT id FROM users WHERE org_id = ? AND active = 1 AND role = 'admin'", orgId).map(
+      (x) => x.id
+    );
+
+  const pendingRequestCount = (orgId) =>
+    get(
+      "SELECT count(*) AS n FROM access_requests WHERE org_id = ? AND status = 'pending' AND expires > ?",
+      orgId,
+      Date.now()
+    )?.n || 0;
+
+  const notifyAdminsPending = (orgId) =>
+    broadcast(orgAdminIds(orgId), {
+      type: 'admin.pending_requests',
+      count: pendingRequestCount(orgId)
+    });
 
   const broadcast = (uids, event) => {
     const uidSet = new Set(uids);
@@ -456,6 +489,217 @@ export function createApp(env = process.env) {
         fail(403, 'Origem inválida');
       }
 
+      // First-run status (public, minimal non-sensitive metadata)
+      if (m === 'GET' && p === '/api/setup/status') {
+        const userCount = get('SELECT count(*) AS n FROM users').n;
+        const firstOrg = userCount > 0 ? get('SELECT name FROM organizations LIMIT 1') : null;
+        return out({
+          initialized: userCount > 0,
+          organization: firstOrg?.name || null,
+          mailer_configured: isMailerConfigured(env)
+        });
+      }
+
+      // One-time web setup (atomic: permanently closes with 409 once first admin exists)
+      if (m === 'POST' && p === '/api/setup') {
+        limit('setup:' + req.socket.remoteAddress, 10);
+        const b = await readJson(req);
+        const orgName = str(b.organization, 120);
+        const name = str(b.name, 120);
+        const email = str(b.email, 160).toLowerCase();
+        if (!/^[^ @]+@[^ @]+\.[^ @]+$/.test(email)) fail(400, 'E-mail inválido');
+        const phone = String(b.phone || '').trim().slice(0, 40);
+        const label = str(b.label || 'Navegador do Administrador', 80);
+
+        const defaultQuota = Math.max(1024, Number(env.DEFAULT_QUOTA_BYTES) || 1073741824);
+        const defaultMaxUsers = Math.max(2, Number(env.DEFAULT_MAX_USERS) || 250);
+        const defaultMaxDevices = Math.max(1, Number(env.DEFAULT_MAX_DEVICES_PER_USER) || 10);
+
+        const setupResult = transaction(db, () => {
+          if (get('SELECT count(*) AS n FROM users').n > 0) {
+            fail(409, 'Empresa já configurada. Solicite acesso ao administrador.');
+          }
+          const now = Date.now();
+          const orgId = id();
+          const uid = id();
+          const did = id();
+          const workAddr = address(db);
+          const sessionToken = token();
+          run('INSERT INTO organizations(id, name) VALUES(?,?)', orgId, orgName);
+          run(
+            'INSERT INTO org_settings(org_id, quota_bytes, max_users, max_devices_per_user) VALUES(?,?,?,?)',
+            orgId,
+            defaultQuota,
+            defaultMaxUsers,
+            defaultMaxDevices
+          );
+          run(
+            'INSERT INTO users(id, org_id, address, name, email, phone, department, role) VALUES(?,?,?,?,?,?,?,?)',
+            uid,
+            orgId,
+            workAddr,
+            name,
+            email,
+            phone,
+            String(b.department || 'Administração').trim().slice(0, 100),
+            'admin'
+          );
+          run(
+            'INSERT INTO devices(id, user_id, label, hash, created, expires, last_seen) VALUES(?,?,?,?,?,?,?)',
+            did,
+            uid,
+            label,
+            hash(sessionToken),
+            now,
+            now + SESSION_TTL_MS,
+            now
+          );
+          audit(orgId, uid, 'org.initialized', orgName);
+          return { sessionToken, workAddr };
+        });
+
+        res.setHeader(
+          'Set-Cookie',
+          `maia_session=${setupResult.sessionToken}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${SESSION_MAX_AGE_SEC}${secureCookie}`
+        );
+        return out({ ok: true, organization: orgName, address: setupResult.workAddr }, 201);
+      }
+
+      // Self-service employee access request (no manual activation code needed)
+      if (m === 'POST' && p === '/api/access-requests') {
+        limit('access_req:' + req.socket.remoteAddress, 15);
+        const b = await readJson(req);
+        const name = str(b.name, 120);
+        const email = str(b.email, 160).toLowerCase();
+        if (!/^[^ @]+@[^ @]+\.[^ @]+$/.test(email)) fail(400, 'E-mail inválido');
+        const phone = str(b.phone, 40);
+        const department = String(b.department || '').trim().slice(0, 100);
+        const label = str(b.label || 'Navegador', 80);
+
+        const org = get(
+          "SELECT o.id FROM organizations o JOIN users u ON u.org_id = o.id WHERE u.active = 1 AND u.role = 'admin' LIMIT 1"
+        );
+        if (!org) fail(409, 'Empresa ainda não configurada. Conclua a configuração inicial.');
+
+        const created = transaction(db, () => {
+          const now = Date.now();
+          run("DELETE FROM access_requests WHERE status = 'pending' AND expires <= ?", now);
+          const pendingCount = get(
+            "SELECT count(*) AS n FROM access_requests WHERE org_id = ? AND status = 'pending'",
+            org.id
+          ).n;
+          if (pendingCount >= 50) {
+            fail(429, 'Muitas solicitações pendentes. Aguarde o administrador revisar a fila.');
+          }
+          const reqId = id();
+          const reqSecret = token();
+          const expires = now + ACCESS_REQ_TTL_MS;
+          run(
+            "INSERT INTO access_requests(id, org_id, name, email, phone, department, device_label, request_hash, status, created, expires) VALUES(?,?,?,?,?,?,?,?,'pending',?,?)",
+            reqId,
+            org.id,
+            name,
+            email,
+            phone,
+            department,
+            label,
+            hash(reqSecret),
+            now,
+            expires
+          );
+          audit(org.id, 'self-register', 'access_request.created', `${reqId}:${email}`);
+          return { reqId, reqSecret, expires };
+        });
+
+        notifyAdminsPending(org.id);
+        res.setHeader(
+          'Set-Cookie',
+          `maia_pending_req=${created.reqSecret}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${ACCESS_REQ_MAX_AGE_SEC}${secureCookie}`
+        );
+        return out({ id: created.reqId, status: 'pending', expires: created.expires }, 201);
+      }
+
+      if (m === 'GET' && p === '/api/access-requests/status') {
+        const secret = readPendingReqCookie(req);
+        if (!secret) return out({ status: 'none' });
+        const row = get(
+          'SELECT id, name, email, phone, department, device_label, status, created, expires FROM access_requests WHERE request_hash = ? AND expires > ?',
+          hash(secret),
+          Date.now()
+        );
+        if (!row) return out({ status: 'none' });
+        return out(row);
+      }
+
+      if (m === 'POST' && p === '/api/access-requests/cancel') {
+        const secret = readPendingReqCookie(req);
+        if (secret) {
+          const row = get('SELECT id, org_id, status FROM access_requests WHERE request_hash = ?', hash(secret));
+          if (row && ['pending', 'rejected'].includes(row.status)) {
+            run('DELETE FROM access_requests WHERE id = ?', row.id);
+            notifyAdminsPending(row.org_id);
+          }
+        }
+        res.setHeader(
+          'Set-Cookie',
+          `maia_pending_req=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${secureCookie}`
+        );
+        return out({ ok: true });
+      }
+
+      if (m === 'POST' && p === '/api/access-requests/claim') {
+        limit('claim:' + req.socket.remoteAddress, 30);
+        const secret = readPendingReqCookie(req);
+        if (!secret) fail(401, 'Nenhuma solicitação pendente neste navegador');
+        const sessionToken = transaction(db, () => {
+          const now = Date.now();
+          const defaultMaxDevices = Math.max(1, Number(env.DEFAULT_MAX_DEVICES_PER_USER) || 10);
+          const rr = get(
+            `SELECT r.*, u.active,
+                    COALESCE(s.max_devices_per_user, ?) AS max_devices_per_user
+             FROM access_requests r
+             JOIN users u ON u.id = r.approved_user_id
+             LEFT JOIN org_settings s ON s.org_id = r.org_id
+             WHERE r.request_hash = ? AND r.status = 'approved' AND r.expires > ?`,
+            defaultMaxDevices,
+            hash(secret),
+            now
+          );
+          if (!rr || !rr.active) fail(401, 'Solicitação ainda não aprovada ou expirada');
+
+          const activeDevices = get(
+            'SELECT count(*) AS n FROM devices WHERE user_id = ? AND revoked IS NULL AND expires > ?',
+            rr.approved_user_id,
+            now
+          ).n;
+          if (activeDevices >= rr.max_devices_per_user) {
+            fail(403, 'Limite de dispositivos ativos atingido. Peça ao administrador ou revogue um dispositivo.');
+          }
+
+          run("UPDATE access_requests SET status = 'claimed' WHERE id = ?", rr.id);
+          const t = token();
+          const did = id();
+          run(
+            'INSERT INTO devices(id, user_id, label, hash, created, expires, last_seen) VALUES(?,?,?,?,?,?,?)',
+            did,
+            rr.approved_user_id,
+            rr.device_label || 'Navegador',
+            hash(t),
+            now,
+            now + SESSION_TTL_MS,
+            now
+          );
+          audit(rr.org_id, rr.approved_user_id, 'access_request.claimed', did);
+          return t;
+        });
+
+        res.setHeader('Set-Cookie', [
+          `maia_session=${sessionToken}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${SESSION_MAX_AGE_SEC}${secureCookie}`,
+          `maia_pending_req=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${secureCookie}`
+        ]);
+        return out({ ok: true });
+      }
+
       // Device activation (unauthenticated, rate-limited by remote address)
       if (m === 'POST' && p === '/api/activate') {
         limit('activate:' + req.socket.remoteAddress, rateLimitActivate);
@@ -510,7 +754,7 @@ export function createApp(env = process.env) {
           'Set-Cookie',
           'maia_session=' +
             sessionToken +
-            '; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000' +
+            `; Path=/; HttpOnly; SameSite=Strict; Max-Age=${SESSION_MAX_AGE_SEC}` +
             secureCookie
         );
         return out({ ok: true });
@@ -531,6 +775,7 @@ export function createApp(env = process.env) {
           organization: org.name,
           locked: Boolean(u.device_locked_at),
           has_pin: Boolean(u.device_pin_hash),
+          pending_access_requests: u.role === 'admin' ? pendingRequestCount(u.org_id) : 0,
           integrations: {
             meet: Boolean(env.MEET_URL),
             remote: Boolean(env.REMOTE_URL),
@@ -592,7 +837,7 @@ export function createApp(env = process.env) {
           'Set-Cookie',
           'maia_session=' +
             newTok +
-            '; Path=/; HttpOnly; SameSite=Strict; Max-Age=2592000' +
+            `; Path=/; HttpOnly; SameSite=Strict; Max-Age=${SESSION_MAX_AGE_SEC}` +
             secureCookie
         );
         return out({ ok: true });
@@ -724,6 +969,160 @@ export function createApp(env = process.env) {
         if (!resDel.changes) fail(404, 'Dispositivo Remote não encontrado');
         audit(u.org_id, u.id, 'remote.device_unbound', rid);
         return out({ ok: true });
+      }
+
+      // Admin access-request approval queue
+      if (m === 'GET' && p === '/api/admin/access-requests') {
+        requireAdmin(u);
+        const now = Date.now();
+        run("DELETE FROM access_requests WHERE status = 'pending' AND expires <= ?", now);
+        const rows = all(
+          `SELECT r.id, r.name, r.email, r.phone, r.department, r.device_label, r.status,
+                  r.created, r.expires, r.responded_at,
+                  eu.id AS existing_user_id, eu.address AS existing_user_address, eu.active AS existing_user_active
+           FROM access_requests r
+           LEFT JOIN users eu ON eu.org_id = r.org_id AND eu.email = r.email
+           WHERE r.org_id = ?
+           ORDER BY CASE WHEN r.status = 'pending' THEN 0 ELSE 1 END, r.created DESC
+           LIMIT 50`,
+          u.org_id
+        );
+        return out(rows);
+      }
+
+      const adminAccessMatch = p.match(/^\/api\/admin\/access-requests\/([a-f0-9-]+)\/(approve|reject)$/);
+      if (adminAccessMatch && m === 'POST') {
+        requireAdmin(u);
+        const [, reqId, action] = adminAccessMatch;
+
+        if (action === 'reject') {
+          const row = get(
+            "SELECT id FROM access_requests WHERE id = ? AND org_id = ? AND status = 'pending'",
+            reqId,
+            u.org_id
+          );
+          if (!row) fail(404, 'Solicitação pendente não encontrada');
+          run(
+            "UPDATE access_requests SET status = 'rejected', responded_at = ?, responded_by = ? WHERE id = ?",
+            Date.now(),
+            u.id,
+            reqId
+          );
+          audit(u.org_id, u.id, 'access_request.rejected', reqId);
+          notifyAdminsPending(u.org_id);
+          return out({ ok: true, status: 'rejected' });
+        }
+
+        // Approve request: create user (or authorize new device for existing active user)
+        const approved = transaction(db, () => {
+          const now = Date.now();
+          const rr = get(
+            "SELECT * FROM access_requests WHERE id = ? AND org_id = ? AND status = 'pending' AND expires > ?",
+            reqId,
+            u.org_id,
+            now
+          );
+          if (!rr) fail(404, 'Solicitação pendente não encontrada ou expirada');
+
+          let targetUser = get(
+            'SELECT id, address, active, phone, department FROM users WHERE org_id = ? AND email = ?',
+            u.org_id,
+            rr.email
+          );
+          let createdNew = false;
+
+          if (targetUser) {
+            if (!targetUser.active) {
+              fail(409, 'Esta conta está desativada. Reative o usuário antes de aprovar.');
+            }
+            const quotas = getOrgQuotas(u.org_id);
+            const activeDevices = get(
+              'SELECT count(*) AS n FROM devices WHERE user_id = ? AND revoked IS NULL AND expires > ?',
+              targetUser.id,
+              now
+            ).n;
+            if (activeDevices >= quotas.max_devices_per_user) {
+              fail(403, 'Usuário atingiu o limite de dispositivos ativos');
+            }
+          } else {
+            const quotas = getOrgQuotas(u.org_id);
+            if (quotas.active_users >= quotas.max_users) {
+              fail(403, 'Limite de usuários da organização atingido');
+            }
+            const uid = id();
+            const workAddr = address(db);
+            run(
+              'INSERT INTO users(id, org_id, address, name, email, phone, department, role) VALUES(?,?,?,?,?,?,?,?)',
+              uid,
+              u.org_id,
+              workAddr,
+              rr.name,
+              rr.email,
+              rr.phone || '',
+              rr.department || '',
+              'member'
+            );
+            audit(u.org_id, u.id, 'user.created', uid);
+            targetUser = { id: uid, address: workAddr };
+            createdNew = true;
+          }
+
+          run(
+            "UPDATE access_requests SET status = 'approved', approved_user_id = ?, responded_at = ?, responded_by = ? WHERE id = ?",
+            targetUser.id,
+            now,
+            u.id,
+            reqId
+          );
+          const fallbackCode = activateCode(db, targetUser.id);
+          audit(u.org_id, u.id, 'access_request.approved', `${reqId}:${targetUser.id}`);
+          const orgName = get('SELECT name FROM organizations WHERE id = ?', u.org_id).name;
+          return {
+            userId: targetUser.id,
+            address: targetUser.address,
+            email: rr.email,
+            name: rr.name,
+            orgName,
+            fallbackCode,
+            createdNew
+          };
+        });
+
+        notifyAdminsPending(u.org_id);
+
+        // Optional SMTP welcome/approval email (never fails approval if SMTP is absent or unreachable)
+        let emailSent = false;
+        if (isMailerConfigured(env)) {
+          try {
+            const mailRes = await sendMail(env, {
+              to: approved.email,
+              subject: `Maia Work — Acesso aprovado (${approved.orgName})`,
+              text: [
+                `Olá ${approved.name},`,
+                '',
+                `Seu acesso ao Maia Work da empresa ${approved.orgName} foi aprovado.`,
+                `Seu Maia ID permanente: ${approved.address.slice(0, 3)} ${approved.address.slice(3, 6)} ${approved.address.slice(6, 9)}`,
+                '',
+                `Se você deixou o navegador aberto na tela de espera, o acesso será liberado automaticamente em ${origin}.`,
+                `Caso esteja em outro navegador, você também pode usar este código de ativação (válido por 15 minutos):`,
+                approved.fallbackCode
+              ].join('\n')
+            });
+            emailSent = Boolean(mailRes.sent);
+          } catch (mailErr) {
+            console.error('SMTP notification failed:', mailErr.message);
+          }
+        }
+
+        return out({
+          ok: true,
+          status: 'approved',
+          user_id: approved.userId,
+          address: approved.address,
+          created_new_user: approved.createdNew,
+          email_sent: emailSent,
+          fallback_code: approved.fallbackCode
+        });
       }
 
       // Administration

@@ -8,7 +8,7 @@ function hasColumn(db, table, column) {
   return rows.some((row) => row.name === column);
 }
 
-export const LATEST_SCHEMA_VERSION = 3;
+export const LATEST_SCHEMA_VERSION = 4;
 
 export const MIGRATIONS = [
   {
@@ -184,6 +184,31 @@ export const MIGRATIONS = [
           created INTEGER NOT NULL
         );
         CREATE INDEX IF NOT EXISTS ai_history_user_created ON ai_history(user_id, created DESC);
+      `);
+    }
+  },
+  {
+    version: 4,
+    name: 'self-service-access-requests',
+    up(db) {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS access_requests(
+          id TEXT PRIMARY KEY,
+          org_id TEXT NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+          name TEXT NOT NULL,
+          email TEXT NOT NULL,
+          phone TEXT NOT NULL DEFAULT '',
+          department TEXT NOT NULL DEFAULT '',
+          device_label TEXT NOT NULL DEFAULT 'Navegador',
+          request_hash TEXT UNIQUE NOT NULL,
+          status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','rejected','claimed')),
+          approved_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+          created INTEGER NOT NULL,
+          expires INTEGER NOT NULL,
+          responded_at INTEGER,
+          responded_by TEXT REFERENCES users(id) ON DELETE SET NULL
+        );
+        CREATE INDEX IF NOT EXISTS access_requests_org_status ON access_requests(org_id, status, created DESC);
       `);
     }
   }

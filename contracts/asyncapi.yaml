@@ -1,7 +1,7 @@
 asyncapi: 2.6.0
 info:
   title: Maia Work event hints
-  version: 0.3.0
+  version: 0.4.0
 servers:
   production:
     url: work.example.org
@@ -20,6 +20,7 @@ channels:
           - $ref: '#/components/messages/Presence'
           - $ref: '#/components/messages/CallEvent'
           - $ref: '#/components/messages/RemoteEvent'
+          - $ref: '#/components/messages/AdminPendingRequests'
 components:
   messages:
     Ready:
@@ -85,3 +86,10 @@ components:
             enum: [remote.requested, remote.updated]
           conversation: {type: string, format: uuid}
           request: {type: object}
+    AdminPendingRequests:
+      payload:
+        type: object
+        required: [type, count]
+        properties:
+          type: {const: admin.pending_requests}
+          count: {type: integer}

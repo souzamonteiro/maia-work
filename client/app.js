@@ -34,6 +34,9 @@ let lastMessages = [];
 let hasOlder = false;
 let activeModalType = null;
 let inactivityTimer = null;
+let approvalPollTimer = null;
+let pendingApprovalsCount = 0;
+let refreshApprovalsQueueFn = null;
 
 // Composer reply / edit mode
 let replyTarget = null; // { id, sender, body }
@@ -241,13 +244,55 @@ function handleLoggedOut() {
   clearTimeout(refreshTimer);
   clearTimeout(reconnectTimer);
   clearTimeout(inactivityTimer);
+  clearInterval(approvalPollTimer);
   socket?.close();
   clearObjectUrls();
   $('callBanner').hidden = true;
   $('workspace').hidden = true;
   $('lockScreen').hidden = true;
+  $('firstSetup').hidden = true;
+  $('waitingApproval').hidden = true;
   $('activation').hidden = false;
   if (dialog.open) dialog.close();
+}
+
+function detectDeviceLabel() {
+  const ua = navigator.userAgent || '';
+  const browser = ua.includes('Edg/')
+    ? 'Edge'
+    : ua.includes('Firefox/')
+      ? 'Firefox'
+      : ua.includes('Chrome/')
+        ? 'Chrome'
+        : ua.includes('Safari/')
+          ? 'Safari'
+          : 'Navegador';
+  const os = /Android/i.test(ua)
+    ? 'Android'
+    : /iPhone|iPad/i.test(ua)
+      ? 'iOS'
+      : /Windows/i.test(ua)
+        ? 'Windows'
+        : /Mac OS X/i.test(ua)
+          ? 'macOS'
+          : /Linux/i.test(ua)
+            ? 'Linux'
+            : 'Dispositivo';
+  return `${browser} — ${os}`;
+}
+
+function updateApprovalsButton(count) {
+  pendingApprovalsCount = Math.max(0, Number(count) || 0);
+  const b = $('approvalsBtn');
+  if (!me || me.role !== 'admin' || pendingApprovalsCount === 0) {
+    b.hidden = true;
+    return;
+  }
+  b.textContent =
+    pendingApprovalsCount === 1
+      ? '✓ 1 solicitação de acesso aguardando'
+      : `✓ ${pendingApprovalsCount} solicitações de acesso aguardando`;
+  b.hidden = false;
 }
 
 // --- Shared-PC Lock ---
@@ -992,6 +1037,14 @@ function connectSocket() {
     } else if (msg.type?.startsWith('remote.')) {
       if (msg.conversation === active) safe(refreshRemoteBanner);
       scheduleSync();
+    } else if (msg.type === 'admin.pending_requests') {
+      updateApprovalsButton(msg.count);
+      if (msg.count > 0) {
+        maybeNotify('Maia Work — Administração', `${msg.count} solicitação(ões) de acesso pendente(s)`);
+      }
+      if (activeModalType === 'approvals' && dialog.open && refreshApprovalsQueueFn) {
+        safe(refreshApprovalsQueueFn);
+      }
     } else if (msg.type === 'presence' && activeModalType === 'contacts' && dialog.open) {
       safe(openContactsModal);
     }
@@ -1013,12 +1066,15 @@ document.addEventListener('visibilitychange', () => {
 
 // --- Bootstrap / start ---
 async function start() {
+  clearInterval(approvalPollTimer);
   me = await api('/me');
   if (me.locked) {
     showLockScreen();
     return;
   }
   stopped = false;
+  $('firstSetup').hidden = true;
+  $('waitingApproval').hidden = true;
   $('activation').hidden = true;
   $('lockScreen').hidden = true;
   $('workspace').hidden = false;
@@ -1026,12 +1082,159 @@ async function start() {
   $('me').textContent = me.name;
   $('address').textContent = `Maia ID ${formatAddress(me.address)}`;
   $('ai').hidden = !me.integrations.chat;
+  updateApprovalsButton(me.pending_access_requests || 0);
   resetInactivityTimer();
   await Promise.all([refreshList(), refreshCalls()]);
   connectSocket();
 }
 
-// --- Activation ---
+// --- Zero-CLI Onboarding (First Setup + Self-Service Access Request + Waiting Auto-Claim) ---
+function showAuthTab(tab) {
+  const isReq = tab === 'request';
+  $('tabRequest').classList.toggle('active', isReq);
+  $('tabRequest').setAttribute('aria-selected', String(isReq));
+  $('tabCode').classList.toggle('active', !isReq);
+  $('tabCode').setAttribute('aria-selected', String(!isReq));
+  $('panelRequest').hidden = !isReq;
+  $('panelCode').hidden = isReq;
+  $('activationStatus').textContent = '';
+}
+
+$('tabRequest').onclick = () => showAuthTab('request');
+$('tabCode').onclick = () => showAuthTab('code');
+
+async function pollPendingRequest() {
+  try {
+    const st = await api('/access-requests/status');
+    if (st.status === 'none') {
+      clearInterval(approvalPollTimer);
+      await bootUnauthenticated();
+      return;
+    }
+    if (st.status === 'approved') {
+      clearInterval(approvalPollTimer);
+      await api('/access-requests/claim', 'POST', {});
+      await start();
+      return;
+    }
+    if (st.status === 'rejected') {
+      clearInterval(approvalPollTimer);
+      $('waitingHeading').textContent = 'Solicitação recusada';
+      $('waitingSubtitle').textContent =
+        'O administrador recusou esta solicitação de acesso. Confira seus dados ou entre em contato com o responsável.';
+      $('waitingDetails').textContent = `${st.name} · ${st.email} · ${st.phone}`;
+      $('checkApprovalBtn').hidden = true;
+      $('cancelRequestBtn').textContent = 'Enviar nova solicitação';
+      return;
+    }
+    $('waitingHeading').textContent = 'Aguardando aprovação';
+    $('waitingSubtitle').textContent =
+      'Sua solicitação foi enviada ao administrador. Assim que aprovada, este navegador entrará automaticamente com seu Maia ID permanente.';
+    $('waitingDetails').textContent = `${st.name} · ${st.email} · ${st.phone} · Dispositivo: ${st.device_label}`;
+    $('checkApprovalBtn').hidden = false;
+    $('cancelRequestBtn').textContent = 'Corrigir dados';
+  } catch (err) {
+    $('waitingStatus').textContent = err.message;
+  }
+}
+
+function showWaitingScreen(reqData) {
+  $('firstSetup').hidden = true;
+  $('activation').hidden = true;
+  $('workspace').hidden = true;
+  $('waitingApproval').hidden = false;
+  $('waitingStatus').textContent = '';
+  if (reqData) {
+    $('waitingDetails').textContent = `${reqData.name} · ${reqData.email} · ${reqData.phone} · Dispositivo: ${reqData.device_label}`;
+  }
+  clearInterval(approvalPollTimer);
+  approvalPollTimer = setInterval(pollPendingRequest, 2500);
+  pollPendingRequest();
+}
+
+async function bootUnauthenticated() {
+  clearInterval(approvalPollTimer);
+  const defaultLabel = detectDeviceLabel();
+  for (const sel of ['#setupForm [name=label]', '#requestAccessForm [name=label]', '#activate [name=label]']) {
+    const inp = document.querySelector(sel);
+    if (inp && (!inp.value || inp.value === 'Meu navegador')) inp.value = defaultLabel;
+  }
+
+  try {
+    const [setup, pending] = await Promise.all([
+      api('/setup/status'),
+      api('/access-requests/status')
+    ]);
+    if (!setup.initialized) {
+      $('firstSetup').hidden = false;
+      $('waitingApproval').hidden = true;
+      $('activation').hidden = true;
+      return;
+    }
+    $('welcomeOrg').textContent = setup.organization ? `· ${setup.organization}` : '';
+    if (pending.status === 'approved') {
+      await api('/access-requests/claim', 'POST', {});
+      await start();
+      return;
+    }
+    if (pending.status === 'pending' || pending.status === 'rejected') {
+      showWaitingScreen(pending);
+      return;
+    }
+  } catch {
+    // Fallback to standard activation card
+  }
+
+  $('firstSetup').hidden = true;
+  $('waitingApproval').hidden = true;
+  $('activation').hidden = false;
+  showAuthTab('request');
+}
+
+$('setupForm').onsubmit = async (e) => {
+  e.preventDefault();
+  try {
+    $('setupStatus').textContent = '';
+    const payload = Object.fromEntries(new FormData(e.target));
+    await api('/setup', 'POST', payload);
+    e.target.reset();
+    await start();
+  } catch (err) {
+    $('setupStatus').textContent = err.message;
+  }
+};
+
+$('requestAccessForm').onsubmit = async (e) => {
+  e.preventDefault();
+  try {
+    $('activationStatus').textContent = '';
+    const payload = Object.fromEntries(new FormData(e.target));
+    await api('/access-requests', 'POST', payload);
+    showWaitingScreen({
+      name: payload.name,
+      email: payload.email,
+      phone: payload.phone,
+      device_label: payload.label
+    });
+  } catch (err) {
+    $('activationStatus').textContent = err.message;
+  }
+};
+
+$('checkApprovalBtn').onclick = () => pollPendingRequest();
+$('cancelRequestBtn').onclick = async () => {
+  clearInterval(approvalPollTimer);
+  await api('/access-requests/cancel', 'POST', {}).catch(() => {});
+  await bootUnauthenticated();
+};
+$('waitingHasCodeBtn').onclick = () => {
+  clearInterval(approvalPollTimer);
+  $('waitingApproval').hidden = true;
+  $('activation').hidden = false;
+  showAuthTab('code');
+};
+
+// --- Activation by one-time code ---
 $('activate').onsubmit = async (e) => {
   e.preventDefault();
   try {
@@ -1044,6 +1247,103 @@ $('activate').onsubmit = async (e) => {
     $('activationStatus').textContent = err.message;
   }
 };
+
+// --- Admin Live Approvals Modal ---
+async function openApprovalsModal() {
+  const b = openModal('Aprovações de acesso', 'approvals');
+  const feedbackWrap = el('div');
+  const listWrap = el('div');
+  b.append(
+    el(
+      'p',
+      'Funcionários que solicitam acesso pela página aparecem aqui em tempo real. Ao aprovar, o navegador do funcionário entra automaticamente com Maia ID permanente.',
+      'notice'
+    ),
+    feedbackWrap,
+    listWrap
+  );
+
+  async function renderQueue() {
+    const rows = await api('/admin/access-requests');
+    const pending = rows.filter((r) => r.status === 'pending');
+    updateApprovalsButton(pending.length);
+    listWrap.replaceChildren();
+
+    if (!pending.length) {
+      listWrap.append(el('p', 'Nenhuma solicitação pendente no momento.', 'muted'));
+    } else {
+      listWrap.append(el('h3', `Pendentes (${pending.length})`));
+      for (const r of pending) {
+        const item = el('div', undefined, 'item');
+        const main = el('div', undefined, 'item-main');
+        const existingNote = r.existing_user_id
+          ? ` · Usuário já cadastrado (Maia ID ${formatAddress(r.existing_user_address)}) — novo dispositivo`
+          : ' · Novo funcionário';
+        main.append(
+          el('strong', `${r.name} (${r.device_label})`),
+          el('small', `${r.email} · ${r.phone}${r.department ? ' · ' + r.department : ''}${existingNote}`),
+          el('small', `Solicitado em ${new Date(r.created).toLocaleString('pt-BR')}`)
+        );
+        item.append(
+          main,
+          btn(
+            'Aprovar',
+            async () => {
+              const res = await api(`/admin/access-requests/${r.id}/approve`, 'POST', {});
+              const box = el('div', undefined, 'code-box');
+              box.append(
+                el(
+                  'span',
+                  `Aprovado! Maia ID permanente: ${formatAddress(res.address)}. O dispositivo entrará automaticamente.${
+                    res.email_sent ? ' E-mail enviado.' : ''
+                  }`
+                ),
+                btn('Copiar código reserva', () => copyText(res.fallback_code, 'Código reserva copiado'))
+              );
+              feedbackWrap.replaceChildren(box);
+              await renderQueue();
+            },
+            'btn-primary'
+          ),
+          btn(
+            'Recusar',
+            async () => {
+              await api(`/admin/access-requests/${r.id}/reject`, 'POST', {});
+              await renderQueue();
+            },
+            'btn-danger-ghost'
+          )
+        );
+        listWrap.append(item);
+      }
+    }
+
+    const history = rows.filter((r) => r.status !== 'pending').slice(0, 10);
+    if (history.length) {
+      listWrap.append(el('h3', 'Histórico recente'));
+      for (const r of history) {
+        const item = el('div', undefined, 'item');
+        const main = el('div', undefined, 'item-main');
+        const stLabel =
+          r.status === 'claimed'
+            ? 'Ativado automaticamente'
+            : r.status === 'approved'
+              ? 'Aprovado (aguardando dispositivo)'
+              : 'Recusado';
+        main.append(
+          el('strong', `${r.name} — ${stLabel}`),
+          el('small', `${r.email} · ${r.phone} · ${r.device_label}`)
+        );
+        item.append(main);
+        listWrap.append(item);
+      }
+    }
+  }
+
+  refreshApprovalsQueueFn = renderQueue;
+  await renderQueue();
+}
+$('approvalsBtn').onclick = () => safe(openApprovalsModal);
 
 // --- Sidebar controls ---
 $('filter').oninput = renderList;
@@ -2035,6 +2335,16 @@ async function openSettingsModal() {
 
   // 6. Administration (admin only)
   if (me.role === 'admin') {
+    b.append(el('h3', 'Solicitações de acesso'));
+    b.append(
+      btn(
+        pendingApprovalsCount
+          ? `Abrir fila de aprovações (${pendingApprovalsCount} pendente(s))`
+          : 'Ver solicitações de acesso',
+        openApprovalsModal,
+        pendingApprovalsCount ? 'btn-primary' : ''
+      )
+    );
     b.append(el('h3', 'Administração e cotas'));
     const [quotas, users] = await Promise.all([api('/admin/quotas'), api('/admin/users')]);
 
@@ -2238,7 +2548,7 @@ $('settings').onclick = () => safe(openSettingsModal);
 
 // Boot
 start().catch(() => {
-  $('activation').hidden = false;
+  bootUnauthenticated();
 });
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('/sw.js').catch(() => {});

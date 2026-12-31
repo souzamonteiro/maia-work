@@ -957,6 +957,36 @@ dialog::backdrop {
   padding: 0 10px;
 }
 
+.auth-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin: 14px 0 8px;
+}
+
+.auth-tabs button.active {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: var(--accent);
+  font-weight: 600;
+}
+
+.approvals-banner {
+  margin: 10px 14px 0;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: var(--accent);
+  font-weight: 600;
+  font-size: 13px;
+  text-align: center;
+}
+
+.approvals-banner:hover {
+  background: var(--accent-hover);
+}
+
 #back {
   display: none;
 }

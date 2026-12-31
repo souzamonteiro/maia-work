@@ -178,6 +178,12 @@ REMOTE_URL=${REMOTE_URL}
 CHAT_URL=${CHAT_URL}
 CHAT_MODEL=
 CHAT_TOKEN=
+SMTP_HOST=
+SMTP_PORT=587
+SMTP_SECURE=0
+SMTP_USER=
+SMTP_PASS=
+SMTP_FROM=
 EOF
   echo "Created ${ENV_FILE}"
 else
@@ -243,5 +249,4 @@ if [[ "${HEALTH_OK}" -ne 1 ]]; then
   exit 1
 fi
 echo "Maia Work installed at ${RELEASE_DIR} and listening on http://${HOST}:${PORT}"
-echo "Next step — issue first admin activation code:"
-echo "  sudo -u ${SERVICE_USER} env DB_PATH=${DATA_DIR}/work.sqlite ${EXEC_NODE} ${INSTALL_ROOT}/current/server/bootstrap.js \"EcoSystem\" \"Administrador\" admin@maiaplatform.org"
+echo "Open https://${DOMAIN} in your browser to complete initial company setup (no CLI required)."

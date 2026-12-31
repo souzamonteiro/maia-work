@@ -5,7 +5,7 @@
  * screen lock/unlock, and session persistence across reload.
  */
 import assert from 'node:assert/strict';
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -109,13 +109,6 @@ async function run() {
     REMOTE_URL: 'https://remote.example/'
   };
 
-  const bootstrapOut = execFileSync(
-    process.execPath,
-    ['server/bootstrap.js', 'EcoSystem E2E', 'Admin E2E', 'admin@e2e.test'],
-    { env: serverEnv, encoding: 'utf8' }
-  );
-  const adminCode = bootstrapOut.trim().split(/\s+/).pop();
-
   const serverProc = spawn(process.execPath, ['server/index.js'], {
     env: serverEnv,
     stdio: ['ignore', 'pipe', 'pipe']
@@ -213,17 +206,20 @@ async function run() {
       cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true }, sessB)
     ]);
 
-    // 1. Activate Admin on Desktop
-    await cdp.waitFor(sessA, 'document.getElementById("activation")?.hidden === false', 8000, 'Admin activation visible');
+    // 1. Zero-CLI First-Run Web Setup by Admin on Desktop (empty DB!)
+    await cdp.waitFor(sessA, 'document.getElementById("firstSetup")?.hidden === false', 8000, 'First-run web setup visible');
     await cdp.eval(
       sessA,
       `(() => {
-        document.querySelector('#activate [name=code]').value = ${JSON.stringify(adminCode)};
-        document.querySelector('#activate [name=label]').value = 'Desktop Admin';
-        document.querySelector('#activate button[type=submit]').click();
+        document.querySelector('#setupForm [name=organization]').value = 'EcoSystem E2E';
+        document.querySelector('#setupForm [name=name]').value = 'Admin E2E';
+        document.querySelector('#setupForm [name=email]').value = 'admin@e2e.test';
+        document.querySelector('#setupForm [name=phone]').value = '(11) 99999-0001';
+        document.querySelector('#setupForm [name=label]').value = 'Desktop Admin';
+        document.querySelector('#setupForm button[type=submit]').click();
       })()`
     );
-    await cdp.waitFor(sessA, '!document.getElementById("workspace").hidden', 8000, 'Admin workspace visible');
+    await cdp.waitFor(sessA, 'document.getElementById("workspace")?.hidden === false', 8000, 'Admin workspace visible');
 
     // 2. Test Theme Toggle (light <-> dark via <meta name="color-scheme">)
     await cdp.eval(sessA, 'document.getElementById("themeToggle").click()');
@@ -233,38 +229,40 @@ async function run() {
     );
     assert.ok(['dark', 'light'].includes(schemeAfterToggle), `Expected explicit scheme, got ${schemeAfterToggle}`);
 
-    // 3. Admin creates an employee in Settings modal and grabs one-time activation code
-    await cdp.eval(sessA, 'document.getElementById("settings").click()');
-    await cdp.waitFor(sessA, 'document.getElementById("dialog").open && document.querySelector("#dialogBody input[name=email]")', 8000, 'Settings admin form');
-    await cdp.eval(
-      sessA,
-      `(() => {
-        document.querySelector('#dialogBody input[name=name]').value = 'Maria Silva';
-        document.querySelector('#dialogBody input[name=email]').value = 'maria@e2e.test';
-        document.querySelector('#dialogBody input[name=department]').value = 'Logística';
-        const btns = [...document.querySelectorAll('#dialogBody button')];
-        btns.find(b => b.textContent.includes('Cadastrar funcionário')).click();
-      })()`
-    );
-    await cdp.waitFor(sessA, 'document.querySelector("#dialogBody .code")', 8000, 'Activation code generated');
-    const empCode = await cdp.eval(
-      sessA,
-      'document.querySelector("#dialogBody .code span").textContent.trim().split(/\\s+/).pop()'
-    );
-    assert.ok(empCode && empCode.length >= 30, 'Employee activation code present');
-    await cdp.eval(sessA, 'document.getElementById("close").click()');
-
-    // 4. Activate Employee on Mobile viewport
-    await cdp.waitFor(sessB, '!document.getElementById("activation").hidden', 8000, 'Mobile activation visible');
+    // 3. Mobile Employee reloads (now initialized) and submits self-service access request (NO manual code!)
+    await cdp.send('Page.reload', {}, sessB);
+    await cdp.waitFor(sessB, 'document.getElementById("activation")?.hidden === false', 8000, 'Mobile self-service form visible');
     await cdp.eval(
       sessB,
       `(() => {
-        document.querySelector('#activate [name=code]').value = ${JSON.stringify(empCode)};
-        document.querySelector('#activate [name=label]').value = 'Celular Maria';
-        document.querySelector('#activate button[type=submit]').click();
+        document.querySelector('#requestAccessForm [name=name]').value = 'Maria Silva';
+        document.querySelector('#requestAccessForm [name=email]').value = 'maria@e2e.test';
+        document.querySelector('#requestAccessForm [name=phone]').value = '(11) 98888-1234';
+        document.querySelector('#requestAccessForm [name=department]').value = 'Logística';
+        document.querySelector('#requestAccessForm [name=label]').value = 'Celular Maria';
+        document.querySelector('#requestAccessForm button[type=submit]').click();
       })()`
     );
-    await cdp.waitFor(sessB, '!document.getElementById("workspace").hidden', 8000, 'Mobile workspace visible');
+    await cdp.waitFor(sessB, 'document.getElementById("waitingApproval")?.hidden === false', 8000, 'Mobile waiting for approval');
+
+    // 4. Desktop Admin receives live WS approval alert, opens queue, clicks Aprovar -> Mobile enters AUTOMATICALLY!
+    await cdp.waitFor(sessA, 'document.getElementById("approvalsBtn")?.hidden === false', 8000, 'Admin live approval banner visible');
+    await cdp.eval(sessA, 'document.getElementById("approvalsBtn").click()');
+    await cdp.waitFor(
+      sessA,
+      '[...document.querySelectorAll("#dialogBody button")].some(b => b.textContent === "Aprovar")',
+      8000,
+      'Approve button in queue'
+    );
+    await cdp.eval(
+      sessA,
+      '[...document.querySelectorAll("#dialogBody button")].find(b => b.textContent === "Aprovar").click()'
+    );
+    await cdp.waitFor(sessA, 'document.getElementById("dialogBody").textContent.includes("Aprovado!")', 8000, 'Approval confirmation');
+    await cdp.eval(sessA, 'document.getElementById("close").click()');
+
+    // Mobile automatically claims session and enters #workspace with zero manual code!
+    await cdp.waitFor(sessB, 'document.getElementById("workspace")?.hidden === false', 8000, 'Mobile auto-entered workspace after admin approval');
 
     // 5. Mobile Employee starts DM from Contacts and sends message
     await cdp.eval(sessB, 'document.getElementById("contacts").click()');
@@ -401,7 +399,7 @@ async function run() {
 
     assert.equal(cdp.errors.length, 0, `Unexpected browser runtime errors: ${cdp.errors.join('; ')}`);
     console.log(
-      'Chromium E2E PASS — desktop + mobile, activation, theme toggle, DM + WS + edit, Meet call ringing/decline, search, editable group, shared-PC lock, reload persistence; 0 runtime errors'
+      'Chromium E2E PASS — zero-CLI web setup, self-service access request + live WS admin approval + auto-claim, theme toggle, DM + WS + edit, Meet call ringing/decline, search, editable group, shared-PC lock, reload persistence; 0 runtime errors'
     );
   } finally {
     cdpWs?.close();
