@@ -55,13 +55,29 @@ const MIME_BY_EXT = {
   jpeg: 'image/jpeg',
   webp: 'image/webp',
   gif: 'image/gif',
+  avif: 'image/avif',
   txt: 'text/plain',
   csv: 'text/csv',
+  md: 'text/markdown',
+  json: 'application/json',
+  rtf: 'application/rtf',
   ogg: 'audio/ogg',
   mp3: 'audio/mpeg',
+  wav: 'audio/wav',
+  m4a: 'audio/mp4',
   webm: 'video/webm',
-  mp4: 'video/mp4'
+  mp4: 'video/mp4',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  odt: 'application/vnd.oasis.opendocument.text',
+  ods: 'application/vnd.oasis.opendocument.spreadsheet',
+  odp: 'application/vnd.oasis.opendocument.presentation',
+  zip: 'application/zip'
 };
+
+const ALLOWED_EXT_RE =
+  /\.(pdf|png|jpe?g|webp|gif|avif|txt|csv|md|json|rtf|ogg|mp3|wav|m4a|webm|mp4|docx|xlsx|pptx|odt|ods|odp|zip)$/i;
 
 const fail = (status, message, extra = {}) => {
   throw Object.assign(Error(message), { status, ...extra });
@@ -390,18 +406,21 @@ export function createApp(env = process.env) {
     const defaultQuota = Math.max(1024, Number(env.DEFAULT_QUOTA_BYTES) || 1073741824);
     const defaultMaxUsers = Math.max(2, Number(env.DEFAULT_MAX_USERS) || 250);
     const defaultMaxDevices = Math.max(1, Number(env.DEFAULT_MAX_DEVICES_PER_USER) || 10);
+    const defaultAllowZip = env.ALLOW_ZIP_UPLOADS === '0' ? 0 : 1;
     const org = get(
       `SELECT o.id, o.name,
               COALESCE(s.quota_bytes, ?) AS quota_bytes,
               COALESCE(s.max_users, ?) AS max_users,
               COALESCE(s.max_devices_per_user, ?) AS max_devices_per_user,
-              COALESCE(s.retention_days, 0) AS retention_days
+              COALESCE(s.retention_days, 0) AS retention_days,
+              COALESCE(s.allow_zip_uploads, ?) AS allow_zip_uploads
        FROM organizations o
        LEFT JOIN org_settings s ON s.org_id = o.id
        WHERE o.id = ?`,
       defaultQuota,
       defaultMaxUsers,
       defaultMaxDevices,
+      defaultAllowZip,
       orgId
     );
     const usedBytes =
@@ -439,6 +458,7 @@ export function createApp(env = process.env) {
       max_users: Number(org.max_users),
       max_devices_per_user: Number(org.max_devices_per_user),
       retention_days: Number(org.retention_days),
+      allow_zip_uploads: Boolean(org.allow_zip_uploads),
       total_messages: Number(totalMessages),
       total_attachments: Number(totalAttachments)
     };
@@ -872,6 +892,7 @@ export function createApp(env = process.env) {
         limit('user:' + u.id, rateLimitUser);
         const org = getOrgProfile(u.org_id);
         const cfg = getOrgIntegrations(u.org_id);
+        const quotas = getOrgQuotas(u.org_id);
         return out({
           id: u.id,
           device_id: u.device_id,
@@ -884,6 +905,10 @@ export function createApp(env = process.env) {
           locked: Boolean(u.device_locked_at),
           has_pin: Boolean(u.device_pin_hash),
           pending_access_requests: u.role === 'admin' ? pendingRequestCount(u.org_id) : 0,
+          limits: {
+            max_upload_bytes: MAX_UPLOAD_BYTES,
+            allow_zip_uploads: Boolean(quotas.allow_zip_uploads)
+          },
           integrations: {
             meet: cfg.meet_enabled,
             meet_url: cfg.meet_enabled ? cfg.MEET_URL : null,
@@ -1543,6 +1568,8 @@ export function createApp(env = process.env) {
             : current.max_devices_per_user;
         const retentionDays =
           b.retention_days !== undefined ? Number(b.retention_days) : current.retention_days;
+        const allowZipUploads =
+          b.allow_zip_uploads !== undefined ? (b.allow_zip_uploads ? 1 : 0) : current.allow_zip_uploads ? 1 : 0;
 
         if (
           !Number.isSafeInteger(quotaBytes) ||
@@ -1563,24 +1590,26 @@ export function createApp(env = process.env) {
 
         transaction(db, () => {
           run(
-            `INSERT INTO org_settings(org_id, quota_bytes, max_users, max_devices_per_user, retention_days)
-             VALUES(?,?,?,?,?)
+            `INSERT INTO org_settings(org_id, quota_bytes, max_users, max_devices_per_user, retention_days, allow_zip_uploads)
+             VALUES(?,?,?,?,?,?)
              ON CONFLICT(org_id) DO UPDATE SET
                quota_bytes = excluded.quota_bytes,
                max_users = excluded.max_users,
                max_devices_per_user = excluded.max_devices_per_user,
-               retention_days = excluded.retention_days`,
+               retention_days = excluded.retention_days,
+               allow_zip_uploads = excluded.allow_zip_uploads`,
             u.org_id,
             quotaBytes,
             maxUsers,
             maxDevices,
-            retentionDays
+            retentionDays,
+            allowZipUploads
           );
           audit(
             u.org_id,
             u.id,
             'org.quotas_updated',
-            `bytes=${quotaBytes},users=${maxUsers},devices=${maxDevices},retention=${retentionDays}`
+            `bytes=${quotaBytes},users=${maxUsers},devices=${maxDevices},retention=${retentionDays},zip=${allowZipUploads}`
           );
         });
         return out(getOrgQuotas(u.org_id));
@@ -2500,13 +2529,18 @@ export function createApp(env = process.env) {
           const name = str(url.searchParams.get('name'), 180).replace(/[\x00-\x1f\x7f/\\]/g, '_');
           const clientId = str(url.searchParams.get('client_id'), 100);
           const requestedKind = url.searchParams.get('kind') === 'audio' ? 'audio' : 'file';
+          const rawCaption = url.searchParams.get('caption') || '';
+          const caption = rawCaption.trim().slice(0, 2000);
           const rawDuration = url.searchParams.get('duration_ms');
           const durationMs =
             rawDuration !== null && /^\d+$/.test(rawDuration)
               ? Math.min(3_600_000, Number(rawDuration))
               : null;
 
-          if (!/\.(pdf|png|jpe?g|webp|gif|txt|csv|ogg|mp3|webm|mp4)$/i.test(name)) {
+          if (!ALLOWED_EXT_RE.test(name)) {
+            if (/\.(docm|xlsm|pptm|dotm|xltm|potm)$/i.test(name)) {
+              fail(415, 'Documentos Office com macros (.docm/.xlsm/.pptm) são bloqueados por segurança');
+            }
             fail(415, 'Tipo de arquivo não permitido');
           }
 
@@ -2515,15 +2549,31 @@ export function createApp(env = process.env) {
 
           const freshUser = must(req);
           getMember(freshUser, cid);
+          const quotas = getOrgQuotas(freshUser.org_id);
 
           const ext = name.split('.').pop().toLowerCase();
           const declaredMime =
             requestedKind === 'audio' && ext === 'webm' ? 'audio/webm' : MIME_BY_EXT[ext];
 
-          const inspection = inspectMagicBytes(data, declaredMime);
+          const inspection = inspectMagicBytes(data, declaredMime, {
+            allowZip: Boolean(quotas.allow_zip_uploads)
+          });
           if (!inspection.allowed) {
             audit(freshUser.org_id, freshUser.id, 'attachment.rejected', inspection.reason || 'mime');
-            fail(415, 'Conteúdo não corresponde ao tipo permitido');
+            const reasonMessages = {
+              OFFICE_MACRO_BLOCKED: 'Documento Office com macro ou conteúdo ativo bloqueado por segurança',
+              ODF_MACRO_BLOCKED: 'Documento LibreOffice com macro/script bloqueado por segurança',
+              ZIP_DISABLED_BY_POLICY: 'Envio de arquivos .zip está desativado pelo administrador',
+              ZIP_DANGEROUS_ENTRY_BLOCKED: 'Arquivo .zip bloqueado por conter executáveis, scripts ou macros',
+              ZIP_HIDDEN_EXECUTABLE_BLOCKED: 'Arquivo .zip bloqueado por conter executável oculto',
+              ZIP_PATH_TRAVERSAL_BLOCKED: 'Arquivo .zip inválido (caminho inseguro detectado)',
+              ZIP_BOMB_BLOCKED: 'Arquivo .zip bloqueado por tamanho descompactado excessivo',
+              INVALID_JSON: 'Arquivo .json inválido'
+            };
+            fail(
+              415,
+              reasonMessages[inspection.reason] || 'Conteúdo não corresponde ao tipo permitido'
+            );
           }
 
           const scan = scanAttachment(data, inspection.detectedMime, env);
@@ -2542,7 +2592,6 @@ export function createApp(env = process.env) {
             return out(existing);
           }
 
-          const quotas = getOrgQuotas(freshUser.org_id);
           if (quotas.used_bytes + data.length > quotas.quota_bytes) {
             fail(413, 'Cota de armazenamento da organização atingida');
           }
@@ -2553,7 +2602,7 @@ export function createApp(env = process.env) {
 
           let result;
           try {
-            result = insertMessage(freshUser, cid, '', clientId, {
+            result = insertMessage(freshUser, cid, caption, clientId, {
               kind: requestedKind,
               attachment: {
                 id: aid,

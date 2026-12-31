@@ -241,6 +241,15 @@ export const MIGRATIONS = [
         }
       }
     }
+  },
+  {
+    version: 6,
+    name: 'org-attachment-policy-allow-zip',
+    up(db) {
+      if (!hasColumn(db, 'org_settings', 'allow_zip_uploads')) {
+        db.exec('ALTER TABLE org_settings ADD COLUMN allow_zip_uploads INTEGER NOT NULL DEFAULT 1');
+      }
+    }
   }
 ];
 

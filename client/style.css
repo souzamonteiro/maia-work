@@ -907,11 +907,70 @@ dialog::backdrop {
 
 .img-preview {
   max-width: min(320px, 100%);
-  max-height: 220px;
+  max-height: 240px;
   border-radius: 8px;
   border: 1px solid var(--border);
   object-fit: contain;
   cursor: pointer;
+  display: block;
+}
+
+.video-preview {
+  max-width: min(360px, 100%);
+  max-height: 260px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: #000;
+}
+
+.pending-files-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 14px;
+  background: var(--surface-alt);
+  border-top: 1px solid var(--border);
+}
+
+.pending-file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  font-size: 12px;
+  max-width: 260px;
+}
+
+.pending-file-chip span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pending-file-thumb {
+  width: 38px;
+  height: 38px;
+  object-fit: cover;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.check-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.check-field input[type="checkbox"] {
+  width: auto;
+  margin: 0;
 }
 
 .typing-indicator {

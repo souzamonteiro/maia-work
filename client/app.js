@@ -19,8 +19,9 @@ const AUTOLOCK_KEY = 'maia_work_autolock_min';
 const NOTIFY_KEY = 'maia_work_notify';
 const MIC_KEY = 'maia_work_mic_id';
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
-const AUDIO_MIMES = new Set(['audio/ogg', 'audio/mpeg', 'audio/webm', 'video/webm']);
-const IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+const AUDIO_MIMES = new Set(['audio/ogg', 'audio/mpeg', 'audio/webm', 'audio/wav', 'audio/mp4', 'audio/x-m4a', 'video/webm']);
+const IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/avif']);
+const VIDEO_MIMES = new Set(['video/mp4', 'video/webm']);
 
 let me = null;
 let active = null;
@@ -54,6 +55,8 @@ let typingTimer = null;
 const pendingQueue = new Map();
 // Active Blob object URLs revoked cleanly on conversation switch
 const activeObjectUrls = new Set();
+const attachmentPreviewCache = new Map(); // attachmentId -> Promise<string> | string
+let pendingFiles = []; // [{ file, thumbUrl }]
 
 // Audio recorder state
 let recorder = null;
@@ -237,11 +240,85 @@ async function safe(fn) {
   }
 }
 
+function clearPendingFiles() {
+  for (const item of pendingFiles) {
+    if (item.thumbUrl) URL.revokeObjectURL(item.thumbUrl);
+  }
+  pendingFiles = [];
+  const bar = $('pendingFilesBar');
+  if (bar) {
+    bar.replaceChildren();
+    bar.hidden = true;
+  }
+}
+
+function renderPendingFilesBar() {
+  const bar = $('pendingFilesBar');
+  if (!bar) return;
+  bar.replaceChildren();
+  if (!pendingFiles.length) {
+    bar.hidden = true;
+    return;
+  }
+  bar.hidden = false;
+  pendingFiles.forEach((item, idx) => {
+    const chip = el('div', undefined, 'pending-file-chip');
+    if (item.thumbUrl) {
+      const img = document.createElement('img');
+      img.src = item.thumbUrl;
+      img.alt = item.file.name;
+      img.className = 'pending-file-thumb';
+      chip.append(img);
+    }
+    chip.append(
+      el('span', `${item.file.name} (${formatBytes(item.file.size)})`),
+      btn('✕', () => {
+        if (item.thumbUrl) URL.revokeObjectURL(item.thumbUrl);
+        pendingFiles.splice(idx, 1);
+        renderPendingFilesBar();
+      }, 'msg-action-btn')
+    );
+    bar.append(chip);
+  });
+  bar.append(
+    el('small', 'Digite uma legenda opcional ou pressione Enviar'),
+    btn('Limpar', clearPendingFiles, 'msg-action-btn')
+  );
+}
+
+function queuePendingFiles(fileList) {
+  for (const raw of Array.from(fileList || [])) {
+    if (!raw) continue;
+    if (raw.size > MAX_UPLOAD_BYTES) {
+      setStatus(`"${raw.name}" excede o limite de 10 MiB.`);
+      continue;
+    }
+    let file = raw;
+    if (!file.name || file.name === 'image.png') {
+      const extMap = {
+        'image/png': 'png',
+        'image/jpeg': 'jpg',
+        'image/webp': 'webp',
+        'image/gif': 'gif',
+        'image/avif': 'avif'
+      };
+      const ext = extMap[file.type] || 'png';
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      file = new File([raw], `imagem-${stamp}.${ext}`, { type: raw.type || 'image/png' });
+    }
+    const thumbUrl = IMAGE_MIMES.has(file.type) ? URL.createObjectURL(file) : null;
+    pendingFiles.push({ file, thumbUrl });
+  }
+  renderPendingFilesBar();
+}
+
 function clearObjectUrls() {
   for (const url of activeObjectUrls) {
     URL.revokeObjectURL(url);
   }
   activeObjectUrls.clear();
+  attachmentPreviewCache.clear();
+  clearPendingFiles();
 }
 
 function handleLoggedOut() {
@@ -826,17 +903,65 @@ async function streamAssistantReply(cid) {
 }
 
 // --- Safe authenticated audio & image previews (Blob URLs; direct download remains octet-stream) ---
+function fileTypeIcon(mime, name = '') {
+  const lower = String(name).toLowerCase();
+  if (mime === 'application/pdf' || lower.endsWith('.pdf')) return '📕';
+  if (
+    mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
+    mime === 'application/vnd.oasis.opendocument.text' ||
+    mime === 'application/rtf' ||
+    /\.(docx|odt|rtf)$/.test(lower)
+  ) {
+    return '📄';
+  }
+  if (
+    mime === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' ||
+    mime === 'application/vnd.oasis.opendocument.spreadsheet' ||
+    /\.(xlsx|ods|csv)$/.test(lower)
+  ) {
+    return '📊';
+  }
+  if (
+    mime === 'application/vnd.openxmlformats-officedocument.presentationml.presentation' ||
+    mime === 'application/vnd.oasis.opendocument.presentation' ||
+    /\.(pptx|odp)$/.test(lower)
+  ) {
+    return '📽';
+  }
+  if (mime === 'application/zip' || lower.endsWith('.zip')) return '📦';
+  if (mime === 'application/json' || mime === 'text/markdown' || /\.(json|md|txt)$/.test(lower)) return '📝';
+  if (IMAGE_MIMES.has(mime)) return '🖼';
+  if (VIDEO_MIMES.has(mime)) return '🎬';
+  if (AUDIO_MIMES.has(mime)) return '🎵';
+  return '📎';
+}
+
+async function fetchAttachmentBlobUrl(attachmentId, mime) {
+  const cached = attachmentPreviewCache.get(attachmentId);
+  if (cached) return cached;
+  const promise = (async () => {
+    const res = await fetch('/api/attachments/' + attachmentId, { credentials: 'same-origin' });
+    if (!res.ok) throw Error('Não foi possível carregar mídia');
+    const rawBlob = await res.blob();
+    const typedBlob = new Blob([rawBlob], { type: mime });
+    const objectUrl = URL.createObjectURL(typedBlob);
+    activeObjectUrls.add(objectUrl);
+    attachmentPreviewCache.set(attachmentId, objectUrl);
+    return objectUrl;
+  })().catch((err) => {
+    attachmentPreviewCache.delete(attachmentId);
+    throw err;
+  });
+  attachmentPreviewCache.set(attachmentId, promise);
+  return promise;
+}
+
 async function mountAudioPlayer(container, attachmentId, mime) {
   const statusEl = el('small', 'Carregando áudio…');
   container.append(statusEl);
   try {
-    const res = await fetch('/api/attachments/' + attachmentId, { credentials: 'same-origin' });
-    if (!res.ok) throw Error('Não foi possível carregar áudio');
-    const rawBlob = await res.blob();
     const safeMime = mime && AUDIO_MIMES.has(mime) ? mime : 'audio/webm';
-    const typedBlob = new Blob([rawBlob], { type: safeMime });
-    const objectUrl = URL.createObjectURL(typedBlob);
-    activeObjectUrls.add(objectUrl);
+    const objectUrl = await fetchAttachmentBlobUrl(attachmentId, safeMime);
     const audio = document.createElement('audio');
     audio.controls = true;
     audio.preload = 'metadata';
@@ -847,21 +972,34 @@ async function mountAudioPlayer(container, attachmentId, mime) {
   }
 }
 
+async function mountVideoPlayer(container, attachmentId, mime) {
+  const statusEl = el('small', 'Carregando vídeo…');
+  container.append(statusEl);
+  try {
+    const safeMime = mime && VIDEO_MIMES.has(mime) ? mime : 'video/mp4';
+    const objectUrl = await fetchAttachmentBlobUrl(attachmentId, safeMime);
+    const video = document.createElement('video');
+    video.controls = true;
+    video.preload = 'metadata';
+    video.className = 'video-preview';
+    video.src = objectUrl;
+    statusEl.replaceWith(video);
+  } catch (err) {
+    statusEl.textContent = err.message;
+  }
+}
+
 async function mountImagePreview(container, attachmentId, mime, name) {
   const statusEl = el('small', 'Carregando imagem…');
   container.append(statusEl);
   try {
     if (!mime || !IMAGE_MIMES.has(mime)) throw Error('Tipo de imagem não suportado');
-    const res = await fetch('/api/attachments/' + attachmentId, { credentials: 'same-origin' });
-    if (!res.ok) throw Error('Não foi possível carregar imagem');
-    const rawBlob = await res.blob();
-    const typedBlob = new Blob([rawBlob], { type: mime });
-    const objectUrl = URL.createObjectURL(typedBlob);
-    activeObjectUrls.add(objectUrl);
+    const objectUrl = await fetchAttachmentBlobUrl(attachmentId, mime);
     const img = document.createElement('img');
     img.src = objectUrl;
     img.alt = name;
     img.className = 'img-preview';
+    img.loading = 'lazy';
     img.onclick = () => {
       const b = openModal(name, 'preview');
       const full = document.createElement('img');
@@ -949,8 +1087,12 @@ function renderMessages(scrollToBottom) {
         const card = el('div', undefined, 'attachment-card');
         const isAudio =
           x.kind === 'audio' ||
-          (x.attachment_mime && ['audio/ogg', 'audio/mpeg', 'audio/webm'].includes(x.attachment_mime));
+          (x.attachment_mime &&
+            ['audio/ogg', 'audio/mpeg', 'audio/webm', 'audio/wav', 'audio/mp4', 'audio/x-m4a'].includes(
+              x.attachment_mime
+            ));
         const isImage = x.attachment_mime && IMAGE_MIMES.has(x.attachment_mime);
+        const isVideo = !isAudio && x.attachment_mime && VIDEO_MIMES.has(x.attachment_mime);
 
         if (isAudio) {
           const dur = x.attachment_duration_ms ? ` (${formatDuration(x.attachment_duration_ms)})` : '';
@@ -960,14 +1102,17 @@ function renderMessages(scrollToBottom) {
           });
           card.append(playBtn);
         } else if (isImage) {
-          const viewBtn = btn('🖼 Visualizar imagem', () => {
-            viewBtn.disabled = true;
-            return mountImagePreview(card, x.attachment_id, x.attachment_mime, x.attachment_name);
+          mountImagePreview(card, x.attachment_id, x.attachment_mime, x.attachment_name);
+        } else if (isVideo) {
+          const playVidBtn = btn('▶ Reproduzir vídeo', () => {
+            playVidBtn.disabled = true;
+            return mountVideoPlayer(card, x.attachment_id, x.attachment_mime);
           });
-          card.append(viewBtn);
+          card.append(playVidBtn);
         }
 
-        const link = el('a', `↓ ${x.attachment_name} (${formatBytes(x.attachment_size || 0)})`);
+        const icon = fileTypeIcon(x.attachment_mime, x.attachment_name);
+        const link = el('a', `${icon} ${x.attachment_name} (${formatBytes(x.attachment_size || 0)})`);
         link.href = '/api/attachments/' + x.attachment_id;
         link.download = x.attachment_name;
         card.append(link);
@@ -1557,7 +1702,23 @@ $('composer').onsubmit = (e) => {
   e.preventDefault();
   const body = $('body').value.trim();
   const cid = active;
-  if (!body || !cid) return;
+  if (!cid) return;
+
+  if (pendingFiles.length) {
+    const batch = pendingFiles.map((item) => item.file);
+    clearPendingFiles();
+    $('body').value = '';
+    autoResizeTextarea();
+    clearComposerMode();
+    safe(async () => {
+      for (let i = 0; i < batch.length; i++) {
+        await uploadFile(batch[i], { caption: i === 0 ? body : '' });
+      }
+    });
+    return;
+  }
+
+  if (!body) return;
 
   if (editTarget) {
     const targetId = editTarget.id;
@@ -1590,7 +1751,7 @@ $('composer').onsubmit = (e) => {
   safe(() => flushPendingItem(clientId));
 };
 
-async function uploadFile(file, { kind = 'file', durationMs = null } = {}) {
+async function uploadFile(file, { kind = 'file', durationMs = null, caption = '' } = {}) {
   const cid = active;
   if (!file || !cid) return;
   if (file.size > MAX_UPLOAD_BYTES) throw Error('Limite de 10 MiB por arquivo');
@@ -1599,8 +1760,9 @@ async function uploadFile(file, { kind = 'file', durationMs = null } = {}) {
     client_id: crypto.randomUUID(),
     kind
   });
+  if (caption) params.set('caption', caption.slice(0, 2000));
   if (durationMs !== null) params.set('duration_ms', String(Math.round(durationMs)));
-  setStatus('Enviando arquivo…');
+  setStatus(`Enviando ${file.name || 'arquivo'}…`);
   await api(`/conversations/${cid}/upload?${params.toString()}`, 'POST', file);
   setStatus('');
   await refreshList();
@@ -1609,13 +1771,34 @@ async function uploadFile(file, { kind = 'file', durationMs = null } = {}) {
 
 $('file').onchange = () =>
   safe(async () => {
-    const f = $('file').files[0];
-    try {
-      await uploadFile(f);
-    } finally {
-      $('file').value = '';
+    const list = Array.from($('file').files || []);
+    $('file').value = '';
+    if (!list.length) return;
+    const caption = $('body').value.trim();
+    if (caption) {
+      $('body').value = '';
+      autoResizeTextarea();
+    }
+    for (let i = 0; i < list.length; i++) {
+      await uploadFile(list[i], { caption: i === 0 ? caption : '' });
     }
   });
+
+document.addEventListener('paste', (e) => {
+  if (!active || !me || me.locked || dialog.open) return;
+  const items = Array.from(e.clipboardData?.items || []);
+  const pastedFiles = [];
+  for (const item of items) {
+    if (item.kind === 'file') {
+      const f = item.getAsFile();
+      if (f) pastedFiles.push(f);
+    }
+  }
+  if (!pastedFiles.length) return;
+  e.preventDefault();
+  queuePendingFiles(pastedFiles);
+  $('body').focus();
+});
 
 let dragCounter = 0;
 $('chat').addEventListener('dragenter', (e) => {
@@ -1637,8 +1820,19 @@ $('chat').addEventListener('drop', (e) => {
   e.preventDefault();
   dragCounter = 0;
   $('dropOverlay').hidden = true;
-  const f = e.dataTransfer?.files?.[0];
-  if (f) safe(() => uploadFile(f));
+  const dropped = Array.from(e.dataTransfer?.files || []);
+  if (dropped.length) {
+    safe(async () => {
+      const caption = $('body').value.trim();
+      if (caption) {
+        $('body').value = '';
+        autoResizeTextarea();
+      }
+      for (let i = 0; i < dropped.length; i++) {
+        await uploadFile(dropped[i], { caption: i === 0 ? caption : '' });
+      }
+    });
+  }
 });
 
 // --- Audio message recorder (MediaRecorder) ---
@@ -2918,7 +3112,10 @@ async function openSettingsModal(focusSection = null) {
     qRet.min = '0';
     qRet.max = '3650';
     qRet.value = String(quotas.retention_days);
-    const qSave = el('button', 'Atualizar cotas e retenção');
+    const qZip = el('input');
+    qZip.type = 'checkbox';
+    qZip.checked = Boolean(quotas.allow_zip_uploads);
+    const qSave = el('button', 'Atualizar cotas e políticas');
     qSave.type = 'submit';
     const l1 = el('label', undefined, 'field');
     l1.append(el('span', 'Cota de arquivos (MB)'), qMb);
@@ -2926,14 +3123,17 @@ async function openSettingsModal(focusSection = null) {
     l2.append(el('span', 'Limite de usuários ativos'), qUsers);
     const l3 = el('label', undefined, 'field');
     l3.append(el('span', 'Retenção de mensagens em dias (0 = sem exclusão)'), qRet);
-    quotaForm.append(l1, l2, l3, qSave);
+    const l4 = el('label', undefined, 'check-field');
+    l4.append(qZip, el('span', 'Permitir envio de arquivos compactados (.zip) — executáveis e macros internos continuam bloqueados'));
+    quotaForm.append(l1, l2, l3, l4, qSave);
     quotaForm.onsubmit = (e) => {
       e.preventDefault();
       safe(async () => {
         await api('/admin/quotas', 'PATCH', {
           quota_bytes: Number(qMb.value) * 1024 * 1024,
           max_users: Number(qUsers.value),
-          retention_days: Number(qRet.value)
+          retention_days: Number(qRet.value),
+          allow_zip_uploads: qZip.checked
         });
         await openSettingsModal();
       });

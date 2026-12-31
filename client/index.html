@@ -234,15 +234,23 @@
         <button id="recordStop" type="button" class="btn-primary">Enviar áudio</button>
       </div>
 
+      <div id="pendingFilesBar" class="pending-files-bar" hidden aria-live="polite"></div>
+
       <form id="composer" hidden>
-        <label class="icon-btn file-button" title="Anexar arquivo (até 10 MiB)">
+        <label class="icon-btn file-button" title="Anexar arquivos ou imagens (até 10 MiB)">
           <span aria-hidden="true">📎</span>
           <span class="sr-only">Anexar arquivo</span>
-          <input id="file" type="file" hidden>
+          <input
+            id="file"
+            type="file"
+            multiple
+            accept=".pdf,.png,.jpg,.jpeg,.webp,.gif,.avif,.txt,.csv,.md,.json,.rtf,.ogg,.mp3,.wav,.m4a,.webm,.mp4,.docx,.xlsx,.pptx,.odt,.ods,.odp,.zip"
+            hidden
+          >
         </label>
         <button id="recordBtn" type="button" class="icon-btn" title="Gravar mensagem de áudio" aria-label="Gravar mensagem de áudio">🎤</button>
-        <input id="audioFile" type="file" accept="audio/*,.ogg,.mp3,.webm" hidden>
-        <textarea id="body" rows="1" placeholder="Escreva uma mensagem (Enter envia, Shift+Enter quebra linha)" aria-label="Mensagem" maxlength="8000"></textarea>
+        <input id="audioFile" type="file" accept="audio/*,.ogg,.mp3,.wav,.m4a,.webm" hidden>
+        <textarea id="body" rows="1" placeholder="Escreva uma mensagem ou cole uma imagem (Ctrl+V)" aria-label="Mensagem" maxlength="8000"></textarea>
         <button id="sendBtn" type="submit" class="btn-primary">Enviar</button>
       </form>
       <p id="status" class="status" role="status" aria-live="polite"></p>
