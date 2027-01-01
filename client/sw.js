@@ -1,5 +1,5 @@
 // Cache only public shell; never cache private data, sessions, attachments or API responses.
-const CACHE = 'maia-work-shell-v7';
+const CACHE = 'maia-work-shell-v8';
 const SHELL = [
   '/',
   '/theme.js',
@@ -7,7 +7,10 @@ const SHELL = [
   '/app.js',
   '/manifest.webmanifest',
   '/icon.png',
-  '/icon-192.png'
+  '/icon-192.png',
+  '/icon-maskable.png',
+  '/icon-maskable-192.png',
+  '/apple-touch-icon.png'
 ];
 
 self.addEventListener('install', (event) => {

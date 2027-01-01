@@ -45,7 +45,10 @@ const STATIC_MAP = {
   '/manifest.webmanifest': ['manifest.webmanifest', 'application/manifest+json'],
   '/sw.js': ['sw.js', 'text/javascript; charset=utf-8'],
   '/icon.png': ['icon.png', 'image/png'],
-  '/icon-192.png': ['icon-192.png', 'image/png']
+  '/icon-192.png': ['icon-192.png', 'image/png'],
+  '/icon-maskable.png': ['icon-maskable.png', 'image/png'],
+  '/icon-maskable-192.png': ['icon-maskable-192.png', 'image/png'],
+  '/apple-touch-icon.png': ['apple-touch-icon.png', 'image/png']
 };
 
 const MIME_BY_EXT = {
